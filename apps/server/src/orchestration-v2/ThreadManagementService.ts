@@ -1510,6 +1510,7 @@ const make = Effect.gen(function* () {
                 threadId: input.threadId,
                 runId: run.id,
                 reason: FORCE_STOP_REASON,
+                allowAlreadySettled: true,
               })
             : orchestrator.dispatch({
                 type: "thread.background-work.settle",
