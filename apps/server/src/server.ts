@@ -167,6 +167,7 @@ import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as EasyTierMesh from "./easytier/EasyTierMesh.ts";
 import * as EasyTierHttp from "./easytier/http.ts";
 import * as GatewayProxy from "./easytier/GatewayProxy.ts";
+import * as Plugins from "./plugins/index.ts";
 import * as AuthHttp from "./auth/http.ts";
 import * as ReplayMarkers from "./auth/replayMarkers.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
@@ -894,6 +895,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
     GatewayProxy.layer,
+    Plugins.httpLayer,
     GuestHttp.layer,
     LinkThreadHttp.layer,
     DeviceHubProxy.layer,
@@ -1058,6 +1060,7 @@ const layerMakeServer = Layer.unwrap(
     );
 
     return layerServerApplication.pipe(
+      Layer.provide(Plugins.layer),
       Layer.provide(EasyTierMesh.layer),
       Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
       Layer.provideMerge(layerRuntimeServices),

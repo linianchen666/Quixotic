@@ -32,6 +32,7 @@ export type SettingsPath =
   | "/settings/browser"
   | "/settings/devices"
   | "/settings/scheduled-tasks"
+  | "/settings/plugins"
   | "/settings/source-control"
   | "/settings/worktrees"
   | "/settings/connections"
@@ -108,6 +109,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
+  "/settings/plugins": msg("Plugins"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
@@ -158,6 +160,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/browser",
       "/settings/devices",
       "/settings/scheduled-tasks",
+      "/settings/plugins",
     ],
   },
   {
@@ -269,7 +272,9 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/maintenance",
     desktopOnly: true,
     searchTerms: [
-      msg("user data directory folder path drive migrate move c drive d drive home storage location"),
+      msg(
+        "user data directory folder path drive migrate move c drive d drive home storage location",
+      ),
     ],
   },
   {
@@ -1512,6 +1517,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     secretProvidersOnly: true,
   },
   {
+    id: "plugins",
+    title: msg("Plugins"),
+    to: "/settings/plugins",
+    searchTerms: [msg("extensions agentero research literature vault mcp mesh federation")],
+    environmentOnly: true,
+    scope: "environment",
+  },
+  {
     id: "archive",
     title: msg("Archived threads"),
     to: "/settings/archived",
@@ -1543,6 +1556,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/access": "connections",
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
+  "/settings/plugins": "environment",
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,
