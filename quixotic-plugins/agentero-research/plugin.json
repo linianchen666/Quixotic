@@ -1,0 +1,95 @@
+{
+  "id": "agentero-research",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "type": "module",
+  "entry": "entry.mjs",
+  "toolPrefix": "research_",
+  "defaultEnabled": true,
+  "defaultMeshShare": true,
+  "displayName": {
+    "en": "Agentero Research Library",
+    "zh": "Agentero 科研文献库"
+  },
+  "description": {
+    "en": "Local-first academic literature vault powered by agentero-cli, shared across EasyTier mesh.",
+    "zh": "基于 agentero-cli 的本地优先科研文献库，支持通过 EasyTier 网内多设备共享。"
+  },
+  "configSchema": [
+    {
+      "key": "vaultPath",
+      "type": "path",
+      "label": {
+        "en": "Vault directory",
+        "zh": "主文献库目录"
+      },
+      "description": {
+        "en": "Local folder storing your PDFs, Markdown notes, and .agentero catalog database.",
+        "zh": "存放 PDF 原文、Markdown 笔记与 .agentero 索引数据库的本地目录。"
+      },
+      "default": "",
+      "placeholder": {
+        "en": "/path/to/AgenteroVault",
+        "zh": "/path/to/AgenteroVault"
+      }
+    },
+    {
+      "key": "agenteroBinaryPath",
+      "type": "path",
+      "label": {
+        "en": "agentero binary path (optional)",
+        "zh": "agentero 可执行文件路径（可选）"
+      },
+      "description": {
+        "en": "Leave blank to auto-detect ~/.local/bin/agentero, /usr/local/bin/agentero, or PATH.",
+        "zh": "留空则自动探测 ~/.local/bin/agentero、/usr/local/bin/agentero 或系统 PATH。"
+      },
+      "default": ""
+    },
+    {
+      "key": "allowFullText",
+      "type": "boolean",
+      "label": {
+        "en": "Allow full-text reading (--allow full-text)",
+        "zh": "允许全文读取 (--allow full-text)"
+      },
+      "default": true
+    },
+    {
+      "key": "allowWrite",
+      "type": "boolean",
+      "label": {
+        "en": "Allow vault writes & notes (--allow write)",
+        "zh": "允许写入笔记与标注 (--allow write)"
+      },
+      "default": true
+    },
+    {
+      "key": "allowOnline",
+      "type": "boolean",
+      "label": {
+        "en": "Allow online arXiv/DOI import (--allow online)",
+        "zh": "允许在线检索与导入 (--allow online)"
+      },
+      "default": true
+    }
+  ],
+  "actions": [
+    {
+      "id": "testConnection",
+      "label": {
+        "en": "Test connection & refresh tools",
+        "zh": "测试连接并刷新工具"
+      },
+      "variant": "outline"
+    },
+    {
+      "id": "inspectVault",
+      "label": {
+        "en": "Inspect vault stats",
+        "zh": "查看文献库统计"
+      },
+      "variant": "outline"
+    }
+  ]
+}
