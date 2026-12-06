@@ -1209,5 +1209,42 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         Effect.provide(layerEnvironmentAuth({ desktopBootstrapToken: "desktop-bootstrap-token" })),
       ),
     );
+
+    it.effect("isolates EasyTier mesh bearer sessions per client label on the same peer IP", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const sessions = yield* SessionStore.SessionStore;
+
+        const desktopFirst = yield* serverAuth.issueEasyTierMeshSession({
+          ipAddress: "10.0.0.10",
+          label: "Quixotic Desktop",
+          deviceType: "desktop",
+          os: "Windows",
+        });
+        const gatewayToken = yield* serverAuth.issueEasyTierMeshSession({
+          ipAddress: "10.0.0.10",
+          label: "Quixotic (EasyTier Gateway)",
+          deviceType: "desktop",
+          os: "Windows",
+        });
+
+        // Both sessions from the same EasyTier IP remain valid concurrently.
+        const desktopVerified = yield* sessions.verify(desktopFirst.access_token);
+        const gatewayVerified = yield* sessions.verify(gatewayToken.access_token);
+        expect(desktopVerified.subject).not.toBe(gatewayVerified.subject);
+
+        // Re-issuing for Desktop replaces only the older Desktop token, leaving Gateway intact.
+        const desktopSecond = yield* serverAuth.issueEasyTierMeshSession({
+          ipAddress: "10.0.0.10",
+          label: "Quixotic Desktop",
+          deviceType: "desktop",
+          os: "Windows",
+        });
+        const revoked = yield* Effect.flip(sessions.verify(desktopFirst.access_token));
+        expect(revoked._tag).toBe("SessionTokenRevokedError");
+        expect((yield* sessions.verify(desktopSecond.access_token)).sessionId).toBeTypeOf("string");
+        expect((yield* sessions.verify(gatewayToken.access_token)).sessionId).toBeTypeOf("string");
+      }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
   },
 );

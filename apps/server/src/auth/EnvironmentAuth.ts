@@ -72,6 +72,22 @@ export const EASYTIER_MESH_SUBJECT_PREFIX = "easytier-mesh";
 /** Sessions established with the Public Gateway access password. */
 export const GATEWAY_PASSWORD_SUBJECT = "gateway-password";
 
+function normalizeEasyTierClientKey(requestMetadata: AuthClientMetadata): string {
+  const raw = [
+    requestMetadata.label?.trim() ?? "",
+    requestMetadata.deviceType?.trim() ?? "",
+    requestMetadata.os?.trim() ?? "",
+  ]
+    .filter((part) => part.length > 0)
+    .join("-");
+  const slug = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/gu, "-")
+    .replace(/^-+|-+$/gu, "")
+    .slice(0, 64);
+  return slug || "default";
+}
+
 export interface IssuedPairingLink {
   readonly id: string;
   readonly credential: string;
@@ -961,17 +977,14 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  const checkGatewayPasswordConfigured = () =>
-    isGatewayPasswordConfigured(config, secretStore);
+  const checkGatewayPasswordConfigured = () => isGatewayPasswordConfigured(config, secretStore);
 
   const currentDescriptor = () =>
     checkGatewayPasswordConfigured().pipe(
-      Effect.map(
-        (gatewayPasswordEnabled): ServerAuthDescriptor => ({
-          ...descriptor,
-          ...(gatewayPasswordEnabled ? { gatewayPasswordEnabled: true } : {}),
-        }),
-      ),
+      Effect.map((gatewayPasswordEnabled): ServerAuthDescriptor => ({
+        ...descriptor,
+        ...(gatewayPasswordEnabled ? { gatewayPasswordEnabled: true } : {}),
+      })),
     );
 
   const getSessionState: EnvironmentAuth["Service"]["getSessionState"] = Effect.fn(
@@ -1834,7 +1847,8 @@ export const make = Effect.gen(function* () {
   const issueEasyTierMeshSession: EnvironmentAuth["Service"]["issueEasyTierMeshSession"] =
     Effect.fn("EnvironmentAuth.issueEasyTierMeshSession")(function* (requestMetadata) {
       const peerKey = requestMetadata.ipAddress ?? "peer";
-      const subject = `${EASYTIER_MESH_SUBJECT_PREFIX}:${peerKey}`;
+      const clientKey = normalizeEasyTierClientKey(requestMetadata);
+      const subject = `${EASYTIER_MESH_SUBJECT_PREFIX}:${peerKey}:${clientKey}`;
       const issued = yield* sessions
         .issue({
           method: "bearer-access-token",
@@ -1848,51 +1862,52 @@ export const make = Effect.gen(function* () {
           },
         })
         .pipe(
-          Effect.mapError(
-            (cause) => new ServerAuthAuthenticatedAccessTokenIssueError({ cause }),
-          ),
+          Effect.mapError((cause) => new ServerAuthAuthenticatedAccessTokenIssueError({ cause })),
         );
       return yield* toAccessTokenResult(issued);
     });
 
   const issueEasyTierMeshBrowserSession: EnvironmentAuth["Service"]["issueEasyTierMeshBrowserSession"] =
-    Effect.fn("EnvironmentAuth.issueEasyTierMeshBrowserSession")(function* (
-      requestMetadata,
-      previousSessionToken,
-    ) {
-      const previousSession =
-        previousSessionToken === undefined
-          ? undefined
-          : yield* sessions.verify(previousSessionToken).pipe(
-              Effect.catchIf(SessionStore.isSessionCredentialInvalidError, () => Effect.void),
-              Effect.mapError((cause) => new ServerAuthSessionCredentialValidationError({ cause })),
-            );
-      const peerKey = requestMetadata.ipAddress ?? "peer";
-      const subject = `${EASYTIER_MESH_SUBJECT_PREFIX}:${peerKey}`;
-      const session = yield* sessions
-        .issue({
-          method: "browser-session-cookie",
-          subject,
-          scopes: AuthStandardClientScopes,
-          ...(previousSession?.method === "browser-session-cookie"
-            ? { replaceSessionId: previousSession.sessionId }
-            : { replaceActiveForSubjectAndMethod: true }),
-          client: {
-            ...requestMetadata,
-            label: requestMetadata.label ?? `EasyTier Browser (${peerKey})`,
-          },
-        })
-        .pipe(Effect.mapError((cause) => new ServerAuthAuthenticatedSessionIssueError({ cause })));
-      return {
-        response: {
-          authenticated: true,
-          ...authScopeResponse(session.scopes),
-          sessionMethod: session.method,
-          expiresAt: DateTime.toUtc(session.expiresAt),
-        } satisfies AuthBrowserSessionResult,
-        sessionToken: session.token,
-      };
-    });
+    Effect.fn("EnvironmentAuth.issueEasyTierMeshBrowserSession")(
+      function* (requestMetadata, previousSessionToken) {
+        const previousSession =
+          previousSessionToken === undefined
+            ? undefined
+            : yield* sessions.verify(previousSessionToken).pipe(
+                Effect.catchIf(SessionStore.isSessionCredentialInvalidError, () => Effect.void),
+                Effect.mapError(
+                  (cause) => new ServerAuthSessionCredentialValidationError({ cause }),
+                ),
+              );
+        const peerKey = requestMetadata.ipAddress ?? "peer";
+        const subject = `${EASYTIER_MESH_SUBJECT_PREFIX}:${peerKey}`;
+        const session = yield* sessions
+          .issue({
+            method: "browser-session-cookie",
+            subject,
+            scopes: AuthStandardClientScopes,
+            ...(previousSession?.method === "browser-session-cookie"
+              ? { replaceSessionId: previousSession.sessionId }
+              : { replaceActiveForSubjectAndMethod: true }),
+            client: {
+              ...requestMetadata,
+              label: requestMetadata.label ?? `EasyTier Browser (${peerKey})`,
+            },
+          })
+          .pipe(
+            Effect.mapError((cause) => new ServerAuthAuthenticatedSessionIssueError({ cause })),
+          );
+        return {
+          response: {
+            authenticated: true,
+            ...authScopeResponse(session.scopes),
+            sessionMethod: session.method,
+            expiresAt: DateTime.toUtc(session.expiresAt),
+          } satisfies AuthBrowserSessionResult,
+          sessionToken: session.token,
+        };
+      },
+    );
 
   const setGatewayPassword: EnvironmentAuth["Service"]["setGatewayPassword"] = (password) =>
     persistGatewayPassword(password, secretStore).pipe(
