@@ -65,6 +65,7 @@ interface PluginManifest {
   readonly toolPrefix?: string;
   readonly defaultEnabled?: boolean;
   readonly defaultMeshShare?: boolean;
+  readonly localOnly?: boolean;
   readonly configSchema?: ReadonlyArray<ConfigFieldSchema>;
   readonly actions?: ReadonlyArray<PluginActionManifest>;
 }
@@ -408,22 +409,24 @@ function LocalPluginCard({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/50 bg-muted/15 px-3 py-2">
-        <div className="space-y-0.5">
-          <p className="text-xs font-medium text-foreground">
-            <T>Share over EasyTier mesh</T>
-          </p>
-          <p className="text-xs text-muted-foreground">
-            <T>Allow your other EasyTier machines to use this plugin remotely.</T>
-          </p>
+      {!plugin.manifest.localOnly ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/50 bg-muted/15 px-3 py-2">
+          <div className="space-y-0.5">
+            <p className="text-xs font-medium text-foreground">
+              <T>Share over EasyTier mesh</T>
+            </p>
+            <p className="text-xs text-muted-foreground">
+              <T>Allow your other EasyTier machines to use this plugin remotely.</T>
+            </p>
+          </div>
+          <Switch
+            checked={plugin.meshShare}
+            disabled={!canWriteAccess || busyAction !== null}
+            onCheckedChange={(checked) => handleToggleMeshShare(Boolean(checked))}
+            aria-label={gt("Share {name} over EasyTier mesh", { name: displayName })}
+          />
         </div>
-        <Switch
-          checked={plugin.meshShare}
-          disabled={!canWriteAccess || busyAction !== null}
-          onCheckedChange={(checked) => handleToggleMeshShare(Boolean(checked))}
-          aria-label={gt("Share {name} over EasyTier mesh", { name: displayName })}
-        />
-      </div>
+      ) : null}
 
       {schemaFields.length > 0 ? (
         <div className="space-y-3 rounded-lg border border-border/50 p-3">

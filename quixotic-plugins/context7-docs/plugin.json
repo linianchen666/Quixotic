@@ -1,0 +1,60 @@
+{
+  "id": "context7-docs",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "type": "module",
+  "entry": "entry.mjs",
+  "toolPrefix": "context7_",
+  "defaultEnabled": true,
+  "defaultMeshShare": true,
+  "displayName": {
+    "en": "Context7 Live Docs",
+    "zh": "Context7 实时文档库"
+  },
+  "description": {
+    "en": "Up-to-date official library & framework documentation via Upstash Context7 MCP (free, optional API key).",
+    "zh": "通过 Upstash Context7 MCP 获取最新框架与依赖库官方文档和代码示例（免费使用，可选填 API Key 提升限额）。"
+  },
+  "configSchema": [
+    {
+      "key": "endpointUrl",
+      "type": "string",
+      "label": {
+        "en": "MCP endpoint URL",
+        "zh": "MCP 服务端点 URL"
+      },
+      "description": {
+        "en": "Default official remote endpoint is https://mcp.context7.com/mcp.",
+        "zh": "默认使用官方远程端点 https://mcp.context7.com/mcp。"
+      },
+      "default": "https://mcp.context7.com/mcp",
+      "placeholder": {
+        "en": "https://mcp.context7.com/mcp",
+        "zh": "https://mcp.context7.com/mcp"
+      }
+    },
+    {
+      "key": "apiKey",
+      "type": "password",
+      "label": {
+        "en": "Context7 API key (optional)",
+        "zh": "Context7 API Key（可选）"
+      },
+      "description": {
+        "en": "Leave blank for free public rate limits, or add a key from context7.com/dashboard for higher limits.",
+        "zh": "留空即可免费使用；如需更高请求额度，可在 context7.com/dashboard 获取并填入。"
+      },
+      "default": ""
+    }
+  ],
+  "actions": [
+    {
+      "id": "testConnection",
+      "label": {
+        "en": "Test connection & refresh tools",
+        "zh": "测试连接并刷新工具"
+      },
+      "variant": "outline"
+    }
+  ]
+}

@@ -632,7 +632,7 @@ export const make = Effect.gen(function* () {
     const enabledOverride = hostConfig.enabledPlugins[manifest.id];
     record.enabled = enabledOverride ?? manifest.defaultEnabled ?? true;
     const shareOverride = hostConfig.meshShareOverrides[manifest.id];
-    record.meshShare = shareOverride ?? manifest.defaultMeshShare ?? false;
+    record.meshShare = !manifest.localOnly && (shareOverride ?? manifest.defaultMeshShare ?? false);
 
     if (!record.enabled) {
       record.state = "disabled";
@@ -734,7 +734,9 @@ export const make = Effect.gen(function* () {
       pluginDir,
       manifest,
       enabled: hostConfig.enabledPlugins[effectiveId] ?? manifest?.defaultEnabled ?? true,
-      meshShare: hostConfig.meshShareOverrides[effectiveId] ?? manifest?.defaultMeshShare ?? false,
+      meshShare:
+        !manifest?.localOnly &&
+        (hostConfig.meshShareOverrides[effectiveId] ?? manifest?.defaultMeshShare ?? false),
       state: manifestError ? "error" : "disabled",
       summary: null,
       runtimeVersion: null,
@@ -981,6 +983,13 @@ export const make = Effect.gen(function* () {
       return yield* runPluginPromise(() =>
         withSerializeLock(async () => {
           const record = requireRecord(id);
+          if (share && record.manifest?.localOnly) {
+            throw new PluginHostError({
+              status: 403,
+              code: "mesh_share_disabled",
+              message: `Plugin '${id}' is restricted to this machine.`,
+            });
+          }
           hostConfig = {
             ...hostConfig,
             meshShareOverrides: { ...hostConfig.meshShareOverrides, [id]: share },

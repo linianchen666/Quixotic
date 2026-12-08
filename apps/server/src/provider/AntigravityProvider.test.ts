@@ -1202,7 +1202,9 @@ it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {
       const harness = yield* makeHarness();
       yield* harness.initialize;
       yield* harness.provider.onSessionStarted(started, "/workspace");
-      expect((yield* harness.provider.snapshot.getSnapshot).status).toBe("ready");
+      const snapshot = yield* harness.provider.snapshot.getSnapshot;
+      expect(snapshot.status).toBe("ready");
+      expect(snapshot.reportsContextWindow).toBe(true);
       const published = yield* Ref.make<ReadonlyArray<ServerProvider>>([]);
       yield* harness.provider.snapshot.streamChanges.pipe(
         Stream.runForEach((snapshot) => Ref.update(published, (all) => [...all, snapshot])),

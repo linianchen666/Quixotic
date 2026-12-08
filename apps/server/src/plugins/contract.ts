@@ -74,6 +74,7 @@ export const PluginManifest = Schema.Struct({
   toolPrefix: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9_]{0,32}$/u))),
   defaultEnabled: Schema.optionalKey(Schema.Boolean),
   defaultMeshShare: Schema.optionalKey(Schema.Boolean),
+  localOnly: Schema.optionalKey(Schema.Boolean),
   configSchema: Schema.optionalKey(Schema.Array(PluginConfigFieldSchema)),
   actions: Schema.optionalKey(Schema.Array(PluginActionManifest)),
   mcpProxy: Schema.optionalKey(PluginMcpProxyConfig),

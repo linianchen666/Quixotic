@@ -1,0 +1,57 @@
+{
+  "id": "agy-fast",
+  "version": "0.3.4",
+  "apiVersion": 1,
+  "type": "module",
+  "entry": "entry.mjs",
+  "toolPrefix": "fast_",
+  "defaultEnabled": true,
+  "defaultMeshShare": false,
+  "localOnly": true,
+  "displayName": {
+    "en": "agy-fast Batch Code Tools",
+    "zh": "agy-fast 高速批量代码工具"
+  },
+  "description": {
+    "en": "Local zero-dependency batch search, multi-file edits, slice reading, code outlines, and parallel check runner (MIT, based on INK-Q/agy-fast). Local-only.",
+    "zh": "本地零依赖高速批量搜索、多文件编辑、按行切片读取、代码结构大纲与并发检查执行器（基于 MIT 开源 INK-Q/agy-fast），仅限本机使用。"
+  },
+  "configSchema": [
+    {
+      "key": "nodeBinaryPath",
+      "type": "path",
+      "label": {
+        "en": "Node.js binary path (optional)",
+        "zh": "Node.js 可执行文件路径（可选）"
+      },
+      "description": {
+        "en": "Leave blank to auto-detect node from PATH or standard install locations.",
+        "zh": "留空则自动从 PATH 或常见安装路径探测 node。"
+      },
+      "default": ""
+    },
+    {
+      "key": "requestTimeoutSec",
+      "type": "number",
+      "label": {
+        "en": "Tool request timeout (seconds)",
+        "zh": "工具执行超时时间（秒）"
+      },
+      "description": {
+        "en": "Timeout applied to batch_search, apply_edits, and run_checks calls.",
+        "zh": "适用于 batch_search、apply_edits 和 run_checks 的调用超时时间。"
+      },
+      "default": 90
+    }
+  ],
+  "actions": [
+    {
+      "id": "testConnection",
+      "label": {
+        "en": "Restart & verify tools",
+        "zh": "重启并验证工具"
+      },
+      "variant": "outline"
+    }
+  ]
+}

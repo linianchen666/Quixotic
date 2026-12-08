@@ -45,6 +45,7 @@ import type {
   ScopedThreadRef,
   ServerProvider,
   ThreadId,
+  TurnTokenUsage,
 } from "@t3tools/contracts";
 import {
   EnvironmentRequestInvalidError,
@@ -56,6 +57,8 @@ import {
   PRIMARY_LOCAL_ENVIRONMENT_ID,
 } from "@t3tools/contracts";
 import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
+import { ComposerContextBadge } from "./ComposerContextBadge";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
@@ -418,6 +421,8 @@ export interface ChatComposerProps {
   isPreparingWorktree: boolean;
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
+  contextWindow?: ContextWindowSnapshot | null;
+  latestTurnTokenUsage?: TurnTokenUsage | null;
   resumeCompactionTokens: number | null;
   keepFullHistory: boolean;
   onToggleKeepFullHistory: () => void;
@@ -4094,6 +4099,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               >
                 {composerAttachButton && !dictationTakesFooter ? (
                   <div className="me-2">{composerAttachButton}</div>
+                ) : null}
+                {props.contextWindow && !dictationTakesFooter ? (
+                  <div className="me-1">
+                    <ComposerContextBadge
+                      usage={props.contextWindow}
+                      latestTurnUsage={props.latestTurnTokenUsage ?? null}
+                    />
+                  </div>
                 ) : null}
                 <div
                   data-chat-composer-actions="right"
