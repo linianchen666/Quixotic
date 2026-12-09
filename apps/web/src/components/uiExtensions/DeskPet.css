@@ -1,0 +1,12 @@
+@keyframes quixotic-desk-pet-hop {
+  45% {
+    transform: translateY(-2px) rotate(-5deg);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-desk-pet="working"] > svg {
+    animation: quixotic-desk-pet-hop 380ms ease-out 1;
+    transform-origin: 50% 90%;
+  }
+}

@@ -114,6 +114,10 @@ import {
   threadCanSteer,
   threadSupportsProviderHandoff,
 } from "@t3tools/client-runtime/state/thread-workflows";
+import { deriveThreadTurnSubagents } from "@t3tools/client-runtime/state/thread-subagents";
+import { DeskPet } from "./uiExtensions/DeskPet";
+import { EdgeGlow } from "./uiExtensions/EdgeGlow";
+import { useUiExtensionEnabled } from "./uiExtensions/useUiExtensionEnabled";
 import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
 import { HandoffRow } from "./chat/V2LifecycleRow";
 import {
@@ -1811,6 +1815,8 @@ export default function ChatView(props: ChatViewProps) {
     refresh: useEnvironmentQueryRefresh(gitStatusAtom).refresh,
   };
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const edgeGlowEnabled = useUiExtensionEnabled("edge-glow");
+  const deskPetEnabled = useUiExtensionEnabled("desk-pet");
   const backgroundThread = use(BackgroundThreadContext);
   const scriptKeybindings =
     useAtomValue(serverEnvironment.configValueAtom(environmentId))?.keybindings ??
@@ -3554,6 +3560,20 @@ export default function ChatView(props: ChatViewProps) {
     addFolders: addDroppedFoldersToComposer,
   });
 
+  const awaitingUser =
+    activePendingApproval !== null
+      ? "approval"
+      : activePendingUserInput !== null ||
+          // Secret requests have no runtime request; the shell carries them.
+          activeThreadShell?.hasPendingUserInput === true
+        ? "input"
+        : null;
+  const liveThreadState =
+    !activeEnvironmentUnavailable && (!isServerThread || threadStatus === "live");
+  const threadHasProblem =
+    timelineThreadError !== null ||
+    (activeRuntime?.status === "failed" && activeActivityRun?.status === "failed");
+
   const content = (
     <div
       ref={setWorkspaceLayoutElement}
@@ -3646,6 +3666,21 @@ export default function ChatView(props: ChatViewProps) {
             onDragLeave={workspaceFileDropHandlers.onDragLeave}
             onDrop={workspaceFileDropHandlers.onDrop}
           >
+            {edgeGlowEnabled && liveThreadState ? (
+              <EdgeGlow
+                key={displayedTimelineKey}
+                attention={threadHasProblem ? "error" : awaitingUser}
+                runId={activeActivityRun?.runId ?? null}
+                runPhase={
+                  activeActivityRun?.status === "completed"
+                    ? "completed"
+                    : activeActivityRun !== null &&
+                        ACTIVE_RUN_STATUSES.has(activeActivityRun.status)
+                      ? "active"
+                      : "other"
+                }
+              />
+            ) : null}
             <ThreadFind onClose={focusComposerStable} />
             {isWorkspaceFileDragActive ? <WorkspaceFileDropOverlay /> : null}
             <ChatBannerLane
@@ -3692,15 +3727,7 @@ export default function ChatView(props: ChatViewProps) {
                   isWorking={isWorking}
                   runlessWorkActive={runlessWorkStartedAt !== null}
                   isCompacting={isCompacting}
-                  awaitingUser={
-                    activePendingApproval !== null
-                      ? "approval"
-                      : activePendingUserInput !== null ||
-                          // A secret request has no runtime request; the shell carries it.
-                          activeThreadShell?.hasPendingUserInput === true
-                        ? "input"
-                        : null
-                  }
+                  awaitingUser={awaitingUser}
                   awaitingRequestId={
                     activePendingApproval?.requestId ?? activePendingUserInput?.requestId ?? null
                   }
@@ -3839,6 +3866,27 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
+                    {deskPetEnabled ? (
+                      <DeskPet
+                        key={displayedTimelineKey}
+                        phase={
+                          !liveThreadState
+                            ? "offline"
+                            : threadHasProblem
+                              ? "error"
+                              : awaitingUser !== null
+                                ? "waiting"
+                                : isWorking
+                                  ? "working"
+                                  : "idle"
+                        }
+                        activeSubagents={
+                          liveThreadState && serverProjection !== null
+                            ? (deriveThreadTurnSubagents(serverProjection)?.liveCount ?? 0)
+                            : null
+                        }
+                      />
+                    ) : null}
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>

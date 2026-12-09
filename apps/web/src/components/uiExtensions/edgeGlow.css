@@ -1,0 +1,20 @@
+@keyframes quixotic-edge-glow-completion {
+  0%,
+  35% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.quixotic-edge-glow-completed {
+  opacity: 0;
+  animation: quixotic-edge-glow-completion 1600ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quixotic-edge-glow-completed {
+    animation-timing-function: step-end;
+  }
+}

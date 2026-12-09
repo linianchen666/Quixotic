@@ -23,6 +23,7 @@ import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
+import { getUiExtensionEnabled, setUiExtensionEnabled } from "./uiExtensions/useUiExtensionEnabled";
 import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { selectThreadDiffPanelSelection, useDiffPanelStore } from "~/diffPanelStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
@@ -1248,4 +1249,77 @@ it("a new thread on a branch with changes opens them from thread details", async
   await changesRow.click();
   // The panel reads the draft's checkout; without one it asks for a thread instead.
   await expect.element(page.getByText("Loading changes...")).toBeVisible();
+});
+
+it("keeps opt-in chat decorations on the current thread and does not replay historical completions", async () => {
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const question = threadWithQuestion("decorations-question", "Which file should change?");
+  const history = threadWithHistory("decorations-history", 1);
+  using _environment = installFakeEnvironment([question, history]);
+  const savedGlow = getUiExtensionEnabled("edge-glow");
+  const savedPet = getUiExtensionEnabled("desk-pet");
+  using _preferences = {
+    [Symbol.dispose]() {
+      setUiExtensionEnabled("edge-glow", savedGlow);
+      setUiExtensionEnabled("desk-pet", savedPet);
+    },
+  };
+  setUiExtensionEnabled("edge-glow", false);
+  setUiExtensionEnabled("desk-pet", false);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${question.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const glow = () => screen.container.querySelector<HTMLElement>("[data-edge-glow]");
+  const pet = () => screen.container.querySelector("[data-desk-pet]");
+  await expect.element(page.getByText("Which file should change?").first()).toBeVisible();
+  expect(glow()).toBeNull();
+  expect(pet()).toBeNull();
+
+  await act(() => {
+    setUiExtensionEnabled("edge-glow", true);
+    setUiExtensionEnabled("desk-pet", true);
+  });
+  await vi.waitFor(() => expect(glow()?.dataset.edgeGlow).toBe("input"));
+  expect(pet()?.getAttribute("data-desk-pet")).toBe("waiting");
+  const rim = glow()!;
+  expect(rim.getAttribute("aria-hidden")).toBe("true");
+  expect(getComputedStyle(rim).pointerEvents).toBe("none");
+
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: history.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${history.id}.`)).toBeVisible();
+  await vi.waitFor(() => expect(pet()?.getAttribute("data-desk-pet")).toBe("idle"));
+  expect(glow()).toBeNull();
+
+  const run = history.runs[0]!;
+  const running = { ...run, status: "running" as const, completedAt: null };
+  await act(() => emitThreadEvent(history.id, { type: "run.updated", payload: running }));
+  await vi.waitFor(() => expect(pet()?.getAttribute("data-desk-pet")).toBe("working"));
+  await act(() => emitThreadEvent(history.id, { type: "run.updated", payload: run }));
+  await vi.waitFor(() => expect(glow()?.dataset.edgeGlow).toBe("completed"));
+
+  await act(() => {
+    setUiExtensionEnabled("edge-glow", false);
+    setUiExtensionEnabled("desk-pet", false);
+  });
+  expect(glow()).toBeNull();
+  expect(pet()).toBeNull();
+  await act(() => setUiExtensionEnabled("edge-glow", true));
+  expect(glow()).toBeNull();
 });

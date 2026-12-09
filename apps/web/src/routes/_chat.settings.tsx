@@ -14,6 +14,7 @@ import {
   useSettingsScope,
 } from "../components/settings/SettingsScopeContext";
 import { useEnvironments } from "../state/environments";
+import { LocalUiExtensionsSection } from "../components/settings/LocalUiExtensionsSection";
 import { SettingsScopeNotice } from "../components/settings/SettingsScopeNotice";
 import { SETTINGS_DEVICE_ONLY_PATHS } from "../components/settings/SettingsScopeSentence";
 import { SettingsPageContainer } from "../components/settings/settingsLayout";
@@ -127,12 +128,14 @@ function SettingsScopeBoundary({ pathname, children }: { pathname: string; child
   if (scope.kind === "unavailable")
     return (
       <SettingsPageContainer>
+        {pathname === "/settings/plugins" ? <LocalUiExtensionsSection /> : null}
         <p className="text-sm text-muted-foreground">{scope.message}</p>
       </SettingsPageContainer>
     );
   if (scope.kind === "environment" && connectedEnvironments.length === 0) {
     return (
       <SettingsPageContainer>
+        {pathname === "/settings/plugins" ? <LocalUiExtensionsSection /> : null}
         <p className="text-sm text-muted-foreground">
           <T>
             Reconnect <Var>{scope.label}</Var> to change its settings.
