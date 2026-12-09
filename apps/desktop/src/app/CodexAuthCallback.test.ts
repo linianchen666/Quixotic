@@ -75,27 +75,37 @@ describe("desktop Codex callback helper", () => {
   it("returns hosted web to the exact instance and environment without putting the code in its query", async () => {
     const authorizationUrl = request(await freePort());
     const expected = callback(authorizationUrl);
+    const hostedOrigin = "https://quixotic.example";
+    const legacyOrigin = "https://app.t3.codes";
+    const settingsPath = "/settings/providers?environmentId=remote-one&instanceId=work";
     const input = {
       authorizationUrl,
-      returnUrl: "https://app.t3.codes/settings/providers?environmentId=remote-one&instanceId=work",
+      returnUrl: `${hostedOrigin}${settingsPath}`,
       environmentId: EnvironmentId.make("remote-one"),
       instanceId: ProviderInstanceId.make("work"),
       flowId: "flow-one",
     };
+    expect(() =>
+      codexAuthDeliveryUrl(
+        { ...input, returnUrl: `${legacyOrigin}${settingsPath}` },
+        expected,
+        legacyOrigin,
+      ),
+    ).toThrow("Invalid Quixotic return address.");
     const openBrowser = async () => {
       const response = await fetch(expected, { redirect: "manual" });
       expect(response.status).toBe(303);
       const delivery = response.headers.get("location")!;
       expect(new URL(delivery).searchParams.has("code")).toBe(false);
-      expect(readCodexAuthDelivery(delivery)?.callbackUrl).toBe(expected);
-      expect(readCodexAuthDelivery(delivery)?.returnUrl).toBe(input.returnUrl);
+      expect(readCodexAuthDelivery(delivery, hostedOrigin)?.callbackUrl).toBe(expected);
+      expect(readCodexAuthDelivery(delivery, hostedOrigin)?.returnUrl).toBe(input.returnUrl);
       return true;
     };
     let opening!: Promise<boolean>;
     await receiveCodexAuthCallback(
       authorizationUrl,
       () => (opening = openBrowser()),
-      (url) => codexAuthDeliveryUrl(input, url),
+      (url) => codexAuthDeliveryUrl(input, url, hostedOrigin),
     );
     await opening;
   });

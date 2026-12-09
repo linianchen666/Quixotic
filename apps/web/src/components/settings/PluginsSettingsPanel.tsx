@@ -257,20 +257,22 @@ function LocalPluginCard({
   const runPluginMutation = async (label: string, fn: () => Promise<void>) => {
     if (busyAction !== null) return;
     setBusyAction(label);
-    try {
-      await fn();
-      await onOverviewRefresh();
-    } catch (cause) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt("Plugin operation failed"),
-          description: cause instanceof Error ? cause.message : String(cause),
-        }),
-      );
-    } finally {
+    await (async () => {
+      try {
+        await fn();
+        await onOverviewRefresh();
+      } catch (cause) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Plugin operation failed"),
+            description: cause instanceof Error ? cause.message : String(cause),
+          }),
+        );
+      }
+    })().finally(() => {
       setBusyAction(null);
-    }
+    });
   };
 
   const handleToggleEnabled = (checked: boolean) =>
@@ -701,32 +703,34 @@ export function PluginsSettingsPanel() {
   const handleRefreshNow = async () => {
     if (!httpBaseUrl || isRefreshing) return;
     setIsRefreshing(true);
-    try {
-      const next = await requestPluginsApi<PluginsOverviewResponse>({
-        httpBaseUrl,
-        bearerToken,
-        method: canWriteAccess ? "POST" : "GET",
-        path: canWriteAccess ? "/api/plugins/refresh" : "/api/plugins",
-      });
-      setOverview(next);
-      setError(null);
-      toastManager.add({
-        type: "success",
-        title: gt("Plugins refreshed"),
-      });
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : gt("Failed to refresh plugins.");
-      setError(message);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt("Refresh failed"),
-          description: message,
-        }),
-      );
-    } finally {
+    await (async () => {
+      try {
+        const next = await requestPluginsApi<PluginsOverviewResponse>({
+          httpBaseUrl,
+          bearerToken,
+          method: canWriteAccess ? "POST" : "GET",
+          path: canWriteAccess ? "/api/plugins/refresh" : "/api/plugins",
+        });
+        setOverview(next);
+        setError(null);
+        toastManager.add({
+          type: "success",
+          title: gt("Plugins refreshed"),
+        });
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : gt("Failed to refresh plugins.");
+        setError(message);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Refresh failed"),
+            description: message,
+          }),
+        );
+      }
+    })().finally(() => {
       setIsRefreshing(false);
-    }
+    });
   };
 
   const handleToggleMeshFederation = async (checked: boolean) => {
@@ -781,65 +785,69 @@ export function PluginsSettingsPanel() {
   const handleInstall = async () => {
     if (!httpBaseUrl || !canWriteAccess || isInstalling || !installSource.trim()) return;
     setIsInstalling(true);
-    try {
-      await requestPluginsApi({
-        httpBaseUrl,
-        bearerToken,
-        method: "POST",
-        path: "/api/plugins/install",
-        body: {
-          source: installSource.trim(),
-          ...(installSha256.trim() ? { sha256: installSha256.trim() } : {}),
-        },
-      });
-      setInstallSource("");
-      setInstallSha256("");
-      setInstallOpen(false);
-      await reloadOverview();
-      toastManager.add({
-        type: "success",
-        title: gt("Plugin installed"),
-      });
-    } catch (cause) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt("Plugin installation failed"),
-          description: cause instanceof Error ? cause.message : String(cause),
-        }),
-      );
-    } finally {
+    await (async () => {
+      try {
+        await requestPluginsApi({
+          httpBaseUrl,
+          bearerToken,
+          method: "POST",
+          path: "/api/plugins/install",
+          body: {
+            source: installSource.trim(),
+            ...(installSha256.trim() ? { sha256: installSha256.trim() } : {}),
+          },
+        });
+        setInstallSource("");
+        setInstallSha256("");
+        setInstallOpen(false);
+        await reloadOverview();
+        toastManager.add({
+          type: "success",
+          title: gt("Plugin installed"),
+        });
+      } catch (cause) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Plugin installation failed"),
+            description: cause instanceof Error ? cause.message : String(cause),
+          }),
+        );
+      }
+    })().finally(() => {
       setIsInstalling(false);
-    }
+    });
   };
 
   const handleConfirmUninstall = async () => {
     if (!httpBaseUrl || !pluginPendingUninstall || isUninstalling) return;
     setIsUninstalling(true);
-    try {
-      await requestPluginsApi({
-        httpBaseUrl,
-        bearerToken,
-        method: "DELETE",
-        path: `/api/plugins/${encodeURIComponent(pluginPendingUninstall.id)}`,
-      });
-      setPluginPendingUninstall(null);
-      await reloadOverview();
-      toastManager.add({
-        type: "success",
-        title: gt("Plugin uninstalled"),
-      });
-    } catch (cause) {
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt("Uninstall failed"),
-          description: cause instanceof Error ? cause.message : String(cause),
-        }),
-      );
-    } finally {
+    await (async () => {
+      try {
+        await requestPluginsApi({
+          httpBaseUrl,
+          bearerToken,
+          method: "DELETE",
+          path: `/api/plugins/${encodeURIComponent(pluginPendingUninstall.id)}`,
+        });
+        setPluginPendingUninstall(null);
+        await reloadOverview();
+        toastManager.add({
+          type: "success",
+          title: gt("Plugin uninstalled"),
+        });
+      } catch (cause) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Uninstall failed"),
+            description: cause instanceof Error ? cause.message : String(cause),
+          }),
+        );
+      }
+    })().finally(() => {
       setIsUninstalling(false);
-    }
+    });
   };
 
   return (
