@@ -13,6 +13,8 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Forks use GitHub-hosted runners unless CI_USE_BLACKSMITH is set to true.
+# Keep the upstream repository on its existing Blacksmith runners.
 jobs:
   # Skips jobs a pull request cannot affect: a web change does not run the
   # server shards, a server change does not run the mobile tests, and the macOS
@@ -22,7 +24,7 @@ jobs:
   # open: if the diff cannot be resolved, everything runs.
   changes:
     name: Changes
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     outputs:
       typecheck: ${{ steps.detect.outputs.typecheck }}
@@ -64,8 +66,8 @@ jobs:
       contents: read
       id-token: write
     name: Lint
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 10
+    runs-on: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 10 || 25 }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -126,8 +128,8 @@ jobs:
     name: Build and Typecheck
     needs: changes
     if: ${{ !cancelled() && (needs.changes.outputs.build != 'false' || needs.changes.outputs.typecheck != 'false') }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 10
+    runs-on: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 10 || 25 }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -139,7 +141,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - uses: ./.github/actions/setup-apt-mirrors
-        if: needs.changes.outputs.build != 'false'
+        if: needs.changes.outputs.build != 'false' && (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true')
 
       # Runs in the background while Vite+ installs; the step before the build waits for it.
       # Xvfb is for the desktop launch check below.
@@ -148,8 +150,12 @@ jobs:
         run: |
           # Fetch only the indexes these main and universe packages need. The full set is ~42 MB,
           # which a slow mirror can stretch past the wait below.
-          sudo sed -i -e 's|http://|https://|g' -e 's/^Components: .*/Components: main universe/' \
-            /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
+          # The Blacksmith mirror list is absent on GitHub-hosted runners.
+          for source in /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources; do
+            if [[ -f "$source" ]]; then
+              sudo sed -i -e 's|http://|https://|g' -e 's/^Components: .*/Components: main universe/' "$source"
+            fi
+          done
           (
             set +e
             sudo apt-get update -o Acquire::Languages=none \
@@ -288,8 +294,8 @@ jobs:
     name: Test
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 10
+    runs-on: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 10 || 25 }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -301,6 +307,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - uses: ./.github/actions/setup-apt-mirrors
+        if: (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true')
 
       # The desktop tests compile the browser secret helper. The install runs in
       # the background while Vite+ installs; the step before the tests waits for it.
@@ -308,8 +315,12 @@ jobs:
         run: |
           # Fetch only the indexes these main and universe packages need. The full set is ~42 MB,
           # which a slow mirror can stretch past the wait below.
-          sudo sed -i -e 's|http://|https://|g' -e 's/^Components: .*/Components: main universe/' \
-            /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
+          # The Blacksmith mirror list is absent on GitHub-hosted runners.
+          for source in /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources; do
+            if [[ -f "$source" ]]; then
+              sudo sed -i -e 's|http://|https://|g' -e 's/^Components: .*/Components: main universe/' "$source"
+            fi
+          done
           (
             set +e
             sudo apt-get update -o Acquire::Languages=none \
@@ -378,8 +389,8 @@ jobs:
     name: Test Web ${{ matrix.shard }}
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 10
+    runs-on: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 10 || 25 }}
     strategy:
       fail-fast: false
       matrix:
@@ -440,10 +451,10 @@ jobs:
       contents: read
       id-token: write
     name: Test Server ${{ matrix.shard }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     # Shards take 2-5 minutes. When the shared task cache throttles reads, each
     # failed fetch stalls vp for 15-90s, which pushed shards past 10 minutes.
-    timeout-minutes: 20
+    timeout-minutes: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 20 || 30 }}
     strategy:
       fail-fast: false
       matrix:
@@ -570,8 +581,8 @@ jobs:
     name: Rust
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 10
+    runs-on: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 10 || 20 }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -604,8 +615,8 @@ jobs:
     name: Mobile Native Static Analysis
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.mobile_native != 'false' }}
-    runs-on: blacksmith-6vcpu-macos-27
-    timeout-minutes: 10
+    runs-on: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 'blacksmith-6vcpu-macos-27' || 'macos-26' }}
+    timeout-minutes: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 10 || 25 }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -637,8 +648,8 @@ jobs:
     name: Release Smoke
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.release_smoke != 'false' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 15
+    runs-on: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    timeout-minutes: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 15 || 30 }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -677,7 +688,7 @@ jobs:
         mobile_native_static_analysis,
         release_smoke,
       ]
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ${{ (github.repository == 'pingdotgg/t3code' || vars.CI_USE_BLACKSMITH == 'true') && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - name: Require every job to pass
