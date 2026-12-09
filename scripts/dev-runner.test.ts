@@ -102,7 +102,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
       }),
     );
 
-    it.effect("turns product analytics off unless the developer opts in", () =>
+    it.effect("leaves the telemetry default unset and preserves explicit tracing settings", () =>
       Effect.gen(function* () {
         const input = {
           mode: "dev",
@@ -122,8 +122,14 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           baseEnv: { T3CODE_TELEMETRY_ENABLED: "true" },
         });
 
-        assert.equal(byDefault.T3CODE_TELEMETRY_ENABLED, "false");
+        const optedOut = yield* createDevRunnerEnv({
+          ...input,
+          baseEnv: { T3CODE_TELEMETRY_ENABLED: "false" },
+        });
+
+        assert.notProperty(byDefault, "T3CODE_TELEMETRY_ENABLED");
         assert.equal(optedIn.T3CODE_TELEMETRY_ENABLED, "true");
+        assert.equal(optedOut.T3CODE_TELEMETRY_ENABLED, "false");
       }),
     );
 
@@ -585,9 +591,10 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         assert.equal(yield* homeFor("~someone/t3-dev"), path.resolve("~someone/t3-dev"));
         assert.equal(yield* homeFor("relative/t3-dev"), path.resolve("relative/t3-dev"));
         assert.equal(yield* homeFor("/tmp/t3-dev"), path.resolve("/tmp/t3-dev"));
-        // An explicit ~/.t3 would put state in the live userdata; leaving it implicit selects ~/.t3/dev.
-        assert.equal(yield* homeFor("~/.t3"), undefined);
-        assert.equal(yield* homeFor("/home/dev/.t3/"), undefined);
+        // The installed ~/.quixotic root is left implicit so dev cannot select its live userdata.
+        assert.equal(yield* homeFor("~/.quixotic"), undefined);
+        assert.equal(yield* homeFor("/home/dev/.quixotic/"), undefined);
+        assert.equal(yield* homeFor("~/.t3"), path.join("/home/dev", ".t3"));
       }),
     );
 
@@ -833,7 +840,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             Effect.provide(Layer.mergeAll(emptyConfigLayer, netServiceLayer, spawnerLayer)),
             Effect.provideService(HostProcess.Platform, "linux"),
             Effect.provideService(HostProcess.WorkingDirectory, input.cwd),
-            // No ~/.t3 here, so these runs never seed from this machine's install.
+            // Use an empty synthetic home instead of the machine's ~/.quixotic.
             Effect.provideService(HostProcess.HomeDirectory, NodePath.join(input.cwd, "home")),
             Effect.provideService(
               HostProcess.Environment,
@@ -883,13 +890,14 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         }).pipe(Effect.scoped),
       );
 
-      it.effect("seeds a worktree database from ~/.t3 only when it has none", () =>
+      it.effect("seeds a worktree database from ~/.quixotic only when it has none", () =>
         Effect.gen(function* () {
           const path = yield* Path.Path;
           const root = yield* makeWorktree;
           const home = path.join(root, "home");
-          NodeFS.mkdirSync(path.join(home, ".t3", "userdata"), { recursive: true });
-          NodeFS.writeFileSync(path.join(home, ".t3", "userdata", "statev2.sqlite"), "");
+          const source = path.join(home, ".quixotic", "userdata", "statev2.sqlite");
+          NodeFS.mkdirSync(path.dirname(source), { recursive: true });
+          NodeFS.writeFileSync(source, "");
 
           const spawnedArgs = (seed: boolean | undefined) =>
             Effect.gen(function* () {
@@ -918,8 +926,14 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             });
 
           assert.deepStrictEqual(yield* spawnedArgs(false), []);
-          const [seedArgs] = yield* spawnedArgs(undefined);
-          assert.includeMembers([...(seedArgs ?? [])], ["--base-dir", path.join(root, ".t3")]);
+          const seedRuns = yield* spawnedArgs(undefined);
+          assert.lengthOf(seedRuns, 1);
+          assert.deepStrictEqual(seedRuns[0]?.slice(1), [
+            "--base-dir",
+            path.join(root, ".t3"),
+            "--source",
+            source,
+          ]);
 
           // Either database means the worktree already has data.
           for (const name of ["state.sqlite", "statev2.sqlite"]) {
@@ -944,7 +958,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             const path = yield* Path.Path;
             const root = yield* makeWorktree;
             const home = path.join(root, "home");
-            const source = path.join(home, ".t3", "userdata", "statev2.sqlite");
+            const source = path.join(home, ".quixotic", "userdata", "statev2.sqlite");
             NodeFS.mkdirSync(path.dirname(source), { recursive: true });
             NodeFS.writeFileSync(source, "");
             const spawned: Array<ReadonlyArray<string>> = [];
@@ -991,7 +1005,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             );
             assert.deepStrictEqual(spawned.at(-1), [
               "run",
-              "--filter=t3",
+              "--filter=quixotic-cli",
               "dev",
               ...devServerInput.runArgs,
             ]);
