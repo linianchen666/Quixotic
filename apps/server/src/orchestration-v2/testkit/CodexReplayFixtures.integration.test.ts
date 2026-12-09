@@ -1,6 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Tracer from "effect/Tracer";
 import * as Effect from "effect/Effect";
+import * as Ref from "effect/Ref";
+import * as CodexClient from "effect-codex-app-server/client";
+import * as CodexReplay from "effect-codex-app-server/replay";
 import * as Predicate from "effect/Predicate";
 
 import type { ProviderReplayTranscript } from "@t3tools/contracts";
@@ -35,6 +38,50 @@ const renameRecordedThread =
   });
 
 describe("Codex replay fixtures", () => {
+  it.effect.each([
+    { recordedTitle: "T3 Code", actualName: "Unrelated", experimentalApi: true },
+    { recordedTitle: "Unrelated", actualName: "Quixotic", experimentalApi: true },
+    { recordedTitle: "T3 Code", actualName: "Quixotic", experimentalApi: false },
+  ])("rejects a changed replay handshake: %o", ({ recordedTitle, actualName, experimentalApi }) =>
+    Effect.gen(function* () {
+      const transcript = yield* CodexOrchestratorReplayHarness.decodeTranscript({
+        provider: "codex",
+        protocol: "codex.app-server",
+        version: "test",
+        scenario: "initialize-client-identity",
+        entries: [
+          {
+            type: "expect_outbound",
+            frame: {
+              id: 1,
+              method: "initialize",
+              params: {
+                clientInfo: { name: "T3 Code", title: recordedTitle, version: "recorded" },
+                capabilities: { experimentalApi: true },
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            frame: { id: 1, result: {} },
+          },
+        ],
+      });
+      const driver = yield* CodexReplay.makeReplayDriver(transcript);
+      yield* CodexClient.CodexAppServerClient.use((client) =>
+        client.raw
+          .request("initialize", {
+            clientInfo: { name: actualName, title: "Quixotic", version: "current" },
+            capabilities: { experimentalApi },
+          })
+          .pipe(Effect.flip),
+      ).pipe(Effect.provide(CodexReplay.layerReplayWithDriver(driver)));
+      const { cursor, failure } = yield* Ref.get(driver.state);
+      assert.equal(cursor, 0);
+      assert.instanceOf(failure, CodexReplay.CodexAppServerReplayFrameMismatchError);
+    }),
+  );
+
   itRunsReplayFixtures("codex", (input) =>
     runReplayFixture({
       ...input,

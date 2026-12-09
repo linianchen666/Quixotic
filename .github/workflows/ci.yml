@@ -46,12 +46,15 @@ jobs:
           fetch-depth: 2
           sparse-checkout: |
             /pnpm-workspace.yaml
-            /.github/scripts/ci-changes.cjs
+            /.github/scripts/ci-changes*.cjs
             /.github/actions/ci-changes/
             /*/package.json
             /*/*/package.json
             !/.repos/
           sparse-checkout-cone-mode: false
+
+      - name: Test CI routing
+        run: node --test .github/scripts/ci-changes.test.cjs
 
       - name: Detect affected jobs
         id: detect
@@ -281,7 +284,7 @@ jobs:
           cat "$RUNNER_TEMP/typecheck.log"
           exit "$(cat "$RUNNER_TEMP/typecheck-status")"
 
-  # Everything except `t3` (apps/server) and the web app, which has its own job
+  # Everything except the server and web apps, which have dedicated test jobs
   # below. `--parallel` drops the package dependency ordering that `vp run`
   # applies by default: these `test` tasks declare no `dependsOn` and resolve
   # workspace deps from source, so ordering only bought us idle runners between
@@ -365,7 +368,7 @@ jobs:
           TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
         run: |
           set -o pipefail
-          filters=(--filter '!quixotic-cli' --filter '!@t3tools/monorepo' --filter '!@t3tools/web')
+          filters=(--filter '!./apps/server' --filter '!@t3tools/monorepo' --filter '!@t3tools/web')
           if [[ -n "$TEST_PACKAGES" ]]; then
             filters=()
             for package in $TEST_PACKAGES; do filters+=(--filter "$package"); done
@@ -481,7 +484,7 @@ jobs:
         with:
           task-cache-read-token: ${{ secrets.T3_TASK_CACHE_READ_TOKEN }}
 
-      # No Electron setup here: `t3` (apps/server) has no Electron dependency
+      # No Electron setup here: apps/server has no Electron dependency
       # and none of its tests touch the runtime. Only the non-server `test`
       # job, which covers @t3tools/desktop, needs the download.
       # Cache the pinned browser and skip apt unless shared libraries are missing.
@@ -523,6 +526,7 @@ jobs:
           restore-keys: vitest-modules-server-${{ matrix.shard }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
 
       - name: Test
+        id: server_tests
         if: steps.changes.outputs.test_server != 'false'
         env:
           T3CODE_TRANSFER_BUDGET_REPORT_PATH: ${{ runner.temp }}/t3code-transfer-budget.md
@@ -533,6 +537,12 @@ jobs:
           vp run test:cached -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} --concurrency 4
           --uncached apps/server/integration/transferBudgetV2.integration.test.ts
           --verify-hits 1 apps/server
+
+      - name: Require the selected shard to have run
+        if: ${{ !cancelled() && steps.changes.outputs.test_server != 'false' && steps.server_tests.outcome != 'success' }}
+        run: |
+          echo "::error::Selected server shard did not complete its Test step."
+          exit 1
 
       - name: Save Vitest module cache
         if: github.event_name == 'push' && steps.changes.outputs.test_server != 'false'

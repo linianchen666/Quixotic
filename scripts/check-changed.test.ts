@@ -380,11 +380,12 @@ function launcherFixture() {
     "scripts/check-changed.ts",
     "scripts/check-changed-command.ts",
     ".github/scripts/ci-changes.cjs",
+    "apps/server/package.json",
   ]) {
     write(file, NodeFS.readFileSync(NodePath.join(import.meta.dirname, "..", file), "utf8"));
   }
   write(".gitignore", "node_modules/\nrecords/\n");
-  write("pnpm-workspace.yaml", "packages:\n  - packages/*\n");
+  write("pnpm-workspace.yaml", "packages:\n  - packages/*\n  - apps/*\n");
   write(
     "package.json",
     JSON.stringify({
@@ -486,6 +487,18 @@ it("checks changed source paths through the Windows launcher", () => {
   expect(calls.some(({ args }) => args[0] === "install")).toBe(false);
   expect(result.stdout).toContain("fixture stdout: lint");
   expect(result.stdout).toContain("fixture stderr: lint");
+});
+
+it("checks the server context budget even when a different server file changes", () => {
+  using project = launcherFixture();
+  project.write("apps/server/src/feature.ts", "export const feature = true;\n");
+  const result = project.run();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(
+    project
+      .calls()
+      .some(({ args }) => args.includes("apps/server/src/provider/AgentContextBudget.test.ts")),
+  ).toBe(true);
 });
 
 it("lints an Astro component and runs knip when only it changed", () => {
