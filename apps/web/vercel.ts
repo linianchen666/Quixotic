@@ -32,37 +32,39 @@ export const config: VercelConfig = {
   },
   installCommand:
     "npm install -g vite-plus && vp install --ignore-scripts --filter '@t3tools/scripts...' --filter '@t3tools/web...'",
-  routes: routerHost ? [
-    {
-      src: "/__t3code/channel",
-      has: [matchers.query("channel", "nightly")],
-      transforms: CLEAN_CHANNEL_QUERY_TRANSFORMS,
-      headers: {
-        Location: "/",
-        "Set-Cookie": channelCookie("nightly"),
-      },
-      status: 302,
-    },
-    {
-      src: "/__t3code/channel",
-      transforms: CLEAN_CHANNEL_QUERY_TRANSFORMS,
-      headers: {
-        Location: "/",
-        "Set-Cookie": channelCookie("latest"),
-      },
-      status: 302,
-    },
-    {
-      src: "/(.*)",
-      has: [matchers.host(routerHost), matchers.cookie(HOSTED_WEB_CHANNEL_COOKIE, "nightly")],
-      dest: `${nightlyOrigin}/$1`,
-    },
-    {
-      src: "/(.*)",
-      has: [matchers.host(routerHost)],
-      dest: `${latestOrigin}/$1`,
-    },
-  ] : [],
+  routes: routerHost
+    ? [
+        {
+          src: "/__t3code/channel",
+          has: [matchers.query("channel", "nightly")],
+          transforms: CLEAN_CHANNEL_QUERY_TRANSFORMS,
+          headers: {
+            Location: "/",
+            "Set-Cookie": channelCookie("nightly"),
+          },
+          status: 302,
+        },
+        {
+          src: "/__t3code/channel",
+          transforms: CLEAN_CHANNEL_QUERY_TRANSFORMS,
+          headers: {
+            Location: "/",
+            "Set-Cookie": channelCookie("latest"),
+          },
+          status: 302,
+        },
+        {
+          src: "/(.*)",
+          has: [matchers.host(routerHost), matchers.cookie(HOSTED_WEB_CHANNEL_COOKIE, "nightly")],
+          dest: `${nightlyOrigin}/$1`,
+        },
+        {
+          src: "/(.*)",
+          has: [matchers.host(routerHost)],
+          dest: `${latestOrigin}/$1`,
+        },
+      ]
+    : [],
   rewrites: [
     // Apple fetches it without an extension; the .json file is served as application/json.
     routes.rewrite(

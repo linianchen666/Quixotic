@@ -13,10 +13,7 @@ export function previewPdfAssetUrl(rawUrl: string, httpBaseUrl: string | null): 
     const url = new URL(rawUrl);
     const baseUrl = new URL(httpBaseUrl);
     const assetPathMatch = /^(?:\/mesh\/[^/]+)?(\/api\/assets\/.+\.pdf)$/i.exec(url.pathname);
-    if (
-      (url.protocol !== "http:" && url.protocol !== "https:") ||
-      assetPathMatch === null
-    ) {
+    if ((url.protocol !== "http:" && url.protocol !== "https:") || assetPathMatch === null) {
       return null;
     }
     // Any site can serve a page at this path; one the client embedded would run in the user's

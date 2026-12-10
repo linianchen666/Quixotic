@@ -178,7 +178,9 @@ const layerCapabilities = Layer.effectContext(
             return yield* new ConnectionBlockedError({
               reason: "authentication",
               detail: m(
-                msg("Sign in to {product} to connect this environment.", { product: "Self-hosted relay" }),
+                msg("Sign in to {product} to connect this environment.", {
+                  product: "Self-hosted relay",
+                }),
               ),
             });
           }
@@ -194,7 +196,9 @@ const layerCapabilities = Layer.effectContext(
           if (token === null) {
             return yield* new ConnectionBlockedError({
               reason: "authentication",
-              detail: m(msg("The {product} session is unavailable.", { product: "Self-hosted relay" })),
+              detail: m(
+                msg("The {product} session is unavailable.", { product: "Self-hosted relay" }),
+              ),
             });
           }
           return token;

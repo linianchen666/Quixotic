@@ -210,15 +210,20 @@ function harness() {
 }
 
 describe("Android FCM recipient payload", () => {
-  for (const version of [null, "not-a-version", "0.1.14", "2.3.0", "2.4.0", "2.5.1"]) {
-    it(`uses the Android device-bound digest without a raw ID for ${version ?? "unknown"}`, () => {
+  it.effect.each(
+    [null, "not-a-version", "0.1.14", "2.3.0", "2.4.0", "2.5.1"].map((version) => ({
+      version,
+      label: version ?? "unknown",
+    })),
+  )("uses the Android device-bound digest without a raw ID for $label", ({ version }) =>
+    Effect.sync(() => {
       // Matches the native Android fixture for the UTF-8 string "user:device".
       expect(androidRecipientData("user", "device", version)).toEqual({
         device_id: "device",
         user_hash: "60a4ea94a99303630c40fff23f4de5c06a8f978289a3889f31edfac3b89f85d7",
       });
-    });
-  }
+    }),
+  );
 
   it("hashes UTF-8 and keeps account and device changes distinct", () => {
     const selected = androidRecipientData("测试-🧪", "手机", null);

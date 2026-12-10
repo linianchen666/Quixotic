@@ -51,12 +51,12 @@ quixotic-cli serve --host 0.0.0.0 --port 3773
 
 可选环境变量 / 参数：
 
-| 参数 | 环境变量 | 说明 |
-| --- | --- | --- |
-| `--easytier-cidr <cidr>` | `QUIXOTIC_EASYTIER_CIDR` | 手动指定 EasyTier 子网（如 `10.126.126.0/24`），默认自动检测 |
+| 参数                      | 环境变量                  | 说明                                                                     |
+| ------------------------- | ------------------------- | ------------------------------------------------------------------------ |
+| `--easytier-cidr <cidr>`  | `QUIXOTIC_EASYTIER_CIDR`  | 手动指定 EasyTier 子网（如 `10.126.126.0/24`），默认自动检测             |
 | `--easytier-peers <list>` | `QUIXOTIC_EASYTIER_PEERS` | 额外静态节点列表，逗号分隔（如 `10.126.126.10:3773,10.126.126.20:3773`） |
-| `--no-easytier` | `QUIXOTIC_EASYTIER=0` | 禁用本机 EasyTier 自动发现与零配对认证 |
-| — | `QUIXOTIC_EASYTIER_PORTS` | 扫描端口列表，逗号分隔，默认包含当前端口与 `3773` |
+| `--no-easytier`           | `QUIXOTIC_EASYTIER=0`     | 禁用本机 EasyTier 自动发现与零配对认证                                   |
+| —                         | `QUIXOTIC_EASYTIER_PORTS` | 扫描端口列表，逗号分隔，默认包含当前端口与 `3773`                        |
 
 ---
 

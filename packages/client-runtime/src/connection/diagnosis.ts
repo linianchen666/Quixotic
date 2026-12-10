@@ -169,7 +169,9 @@ function steps(
   resolve: MFunctionType,
 ): string[] {
   const checkHost = resolve(
-    msg("On {host}, check Settings > Sharing & access or run `quixotic-cli connect status`.", { host }),
+    msg("On {host}, check Settings > Sharing & access or run `quixotic-cli connect status`.", {
+      host,
+    }),
   );
   switch (located.cause) {
     case "offline":
@@ -217,10 +219,14 @@ function steps(
     case "not_linked":
       return [
         resolve(
-          msg("Check that this device is signed in to the same self-hosted relay account as the host."),
+          msg(
+            "Check that this device is signed in to the same self-hosted relay account as the host.",
+          ),
         ),
         resolve(
-          msg("On {host}, open Settings > Sharing & access and turn self-hosted relay on.", { host }),
+          msg("On {host}, open Settings > Sharing & access and turn self-hosted relay on.", {
+            host,
+          }),
         ),
       ];
     case "tunnel_pending":
@@ -233,7 +239,9 @@ function steps(
     case "tunnel_not_enabled":
       return [
         resolve(
-          msg("On {host}, open Settings > Sharing & access and turn self-hosted relay on.", { host }),
+          msg("On {host}, open Settings > Sharing & access and turn self-hosted relay on.", {
+            host,
+          }),
         ),
       ];
     case "released":
@@ -274,7 +282,9 @@ function steps(
         ? [resolve(msg("Sign out of self-hosted relay and sign in again."))]
         : [
             resolve(msg("Check this device's internet connection.")),
-            resolve(msg("A VPN, firewall, or ad blocker on this device can block self-hosted relay.")),
+            resolve(
+              msg("A VPN, firewall, or ad blocker on this device can block self-hosted relay."),
+            ),
           ];
     case "tunnel":
       return failure?.reason === "network" ||

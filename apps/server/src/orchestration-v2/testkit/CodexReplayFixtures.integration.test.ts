@@ -68,14 +68,13 @@ describe("Codex replay fixtures", () => {
         ],
       });
       const driver = yield* CodexReplay.makeReplayDriver(transcript);
-      yield* CodexClient.CodexAppServerClient.use((client) =>
-        client.raw
-          .request("initialize", {
-            clientInfo: { name: actualName, title: "Quixotic", version: "current" },
-            capabilities: { experimentalApi },
-          })
-          .pipe(Effect.flip),
-      ).pipe(Effect.provide(CodexReplay.layerReplayWithDriver(driver)));
+      const result = yield* CodexClient.CodexAppServerClient.use((client) =>
+        client.raw.request("initialize", {
+          clientInfo: { name: actualName, title: "Quixotic", version: "current" },
+          capabilities: { experimentalApi },
+        }),
+      ).pipe(Effect.result, Effect.provide(CodexReplay.layerReplayWithDriver(driver)));
+      assert.equal(result._tag, "Failure");
       const { cursor, failure } = yield* Ref.get(driver.state);
       assert.equal(cursor, 0);
       assert.instanceOf(failure, CodexReplay.CodexAppServerReplayFrameMismatchError);

@@ -157,7 +157,8 @@ const resolveDesktopServerExposure = (input: {
 
   const easyTierHost = resolveEasyTierHost(input.networkInterfaces);
   const lanHost = resolveLanAdvertisedHost(input.networkInterfaces, input.advertisedHostOverride);
-  const advertisedHost = normalizeOptionalHost(input.advertisedHostOverride) ?? easyTierHost ?? lanHost;
+  const advertisedHost =
+    normalizeOptionalHost(input.advertisedHostOverride) ?? easyTierHost ?? lanHost;
 
   return {
     mode: input.mode,

@@ -99,7 +99,7 @@ export function hasProxyForwardingHeaders(
   });
 }
 
-export function extractSocketRemoteIpv4(
+function extractSocketRemoteIpv4(
   request: Pick<HttpServerRequest.HttpServerRequest, "source">,
 ): string | null {
   const source = request.source;
@@ -178,8 +178,7 @@ export function detectLocalEasyTierInterface(
 
   if (parsedOverride !== null) {
     const matching = entries.find(
-      ({ entry }) =>
-        entry.family === "IPv4" && isIpv4InCidr(entry.address, parsedOverride.cidr),
+      ({ entry }) => entry.family === "IPv4" && isIpv4InCidr(entry.address, parsedOverride.cidr),
     );
     return {
       localIp: matching?.entry.address ?? null,
@@ -302,7 +301,10 @@ export function parseStaticEasyTierPeerSpec(
   return ip === null || isBenchmarkOrProxyTunIpv4(ip) ? null : { ip, port: defaultPort };
 }
 
-export function enumerateSubnetHosts(cidr: string, excludeIp: string | null): ReadonlyArray<string> {
+export function enumerateSubnetHosts(
+  cidr: string,
+  excludeIp: string | null,
+): ReadonlyArray<string> {
   const parsed = parseIpv4Cidr(cidr);
   if (parsed === null || parsed.prefixLength < 24 || parsed.prefixLength > 30) {
     return [];
@@ -362,7 +364,9 @@ export class EasyTierMesh extends Context.Service<
       request: HttpServerRequest.HttpServerRequest,
     ) => Effect.Effect<EasyTierMeshStatus>;
     readonly refresh: () => Effect.Effect<ReadonlyArray<EasyTierMeshPeer>>;
-    readonly getPeer: (environmentId: EnvironmentId) => Effect.Effect<Option.Option<EasyTierMeshPeer>>;
+    readonly getPeer: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<Option.Option<EasyTierMeshPeer>>;
     readonly getPeerBearerToken: (
       environmentId: EnvironmentId,
       options?: { readonly forceRefresh?: boolean },
@@ -370,7 +374,7 @@ export class EasyTierMesh extends Context.Service<
   }
 >()("quixotic-cli/easytier/EasyTierMesh") {}
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const platform = yield* HostProcess.Platform;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
@@ -403,11 +407,7 @@ export const make = Effect.gen(function* () {
     if (!enabled) {
       return { localIp: null, cidr: null, interfaceName: null };
     }
-    return detectLocalEasyTierInterface(
-      NodeOS.networkInterfaces(),
-      platform,
-      config.easyTierCidr,
-    );
+    return detectLocalEasyTierInterface(NodeOS.networkInterfaces(), platform, config.easyTierCidr);
   };
 
   const readCliPeers = Effect.gen(function* () {
@@ -425,11 +425,7 @@ export const make = Effect.gen(function* () {
     candidate: ProbeCandidate,
   ) {
     if (!candidate.skipTcpPrecheck) {
-      const reachable = yield* tcpPortReachable(
-        candidate.ip,
-        candidate.port,
-        TCP_PROBE_TIMEOUT_MS,
-      );
+      const reachable = yield* tcpPortReachable(candidate.ip, candidate.port, TCP_PROBE_TIMEOUT_MS);
       if (!reachable) return null;
     }
     const httpBaseUrl = normalizeHttpBaseUrl(
@@ -437,19 +433,17 @@ export const make = Effect.gen(function* () {
     );
     const descriptorUrl = `${httpBaseUrl}.well-known/t3/environment`;
     const startedAt = yield* Clock.currentTimeMillis;
-    const response = yield* httpClient
-      .execute(HttpClientRequest.get(descriptorUrl))
-      .pipe(
-        Effect.flatMap((res) => (res.status === 200 ? res.json : Effect.succeed(null))),
-        Effect.flatMap((json) =>
-          json === null
-            ? Effect.succeed(null)
-            : decodeDescriptor(json).pipe(Effect.orElseSucceed(() => null)),
-        ),
-        Effect.timeoutOption(Duration.millis(DESCRIPTOR_PROBE_TIMEOUT_MS)),
-        Effect.map(Option.getOrElse(() => null)),
-        Effect.orElseSucceed(() => null),
-      );
+    const response = yield* httpClient.execute(HttpClientRequest.get(descriptorUrl)).pipe(
+      Effect.flatMap((res) => (res.status === 200 ? res.json : Effect.succeed(null))),
+      Effect.flatMap((json) =>
+        json === null
+          ? Effect.succeed(null)
+          : decodeDescriptor(json).pipe(Effect.orElseSucceed(() => null)),
+      ),
+      Effect.timeoutOption(Duration.millis(DESCRIPTOR_PROBE_TIMEOUT_MS)),
+      Effect.map(Option.getOrElse(() => null)),
+      Effect.orElseSucceed(() => null),
+    );
     if (response === null || response.environmentId === ownDescriptor.environmentId) {
       return null;
     }
@@ -580,9 +574,7 @@ export const make = Effect.gen(function* () {
       return config.publicGatewayUrl;
     }
     if (Option.isSome(settingsOpt)) {
-      const settings = yield* settingsOpt.value.getSettings.pipe(
-        Effect.orElseSucceed(() => null),
-      );
+      const settings = yield* settingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null));
       const saved = settings?.publicPairingAddress?.trim() ?? "";
       if (saved.length > 0) return saved;
     }
@@ -600,9 +592,7 @@ export const make = Effect.gen(function* () {
     const preferGatewayProxy = isRequestFromOutsideMesh(request, localInfo.cidr, gatewayMode);
     const reqUrl = requestUrl(request);
     const configuredPublicGatewayUrl = yield* resolveConfiguredPublicGatewayUrl;
-    const proxyOrigin = Option.isSome(reqUrl)
-      ? reqUrl.value.origin
-      : configuredPublicGatewayUrl;
+    const proxyOrigin = Option.isSome(reqUrl) ? reqUrl.value.origin : configuredPublicGatewayUrl;
 
     const enrichedPeers = peers.map((peer): EasyTierMeshPeer => {
       if (!proxyOrigin) return peer;
@@ -634,7 +624,9 @@ export const make = Effect.gen(function* () {
 
   const getPeer: EasyTierMesh["Service"]["getPeer"] = (environmentId) =>
     Ref.get(peersRef).pipe(
-      Effect.map((peers) => Option.fromNullishOr(peers.find((p) => p.environmentId === environmentId))),
+      Effect.map((peers) =>
+        Option.fromNullishOr(peers.find((p) => p.environmentId === environmentId)),
+      ),
     );
 
   const getPeerBearerToken: EasyTierMesh["Service"]["getPeerBearerToken"] = (

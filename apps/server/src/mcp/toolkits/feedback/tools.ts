@@ -25,7 +25,7 @@ export const FeedbackToolkit = Toolkit.make(
   Tool.make("t3_feedback", {
     ...shared,
     description:
-      "Record a local feedback report (remote submission is disabled): a T3 tool or `t3` command that misbehaved, a confusing instruction, a missing capability, or anything about Quixotic the user asks you to record. Not the user's own code. Use your own words; never quote the user's messages, code, files, or names. A report the user asks for opens a card where they approve it and choose whether to include the conversation of the `turns` you set, so call this when asked without asking first, and never paste the conversation into it.",
+      "Record feedback locally; remote submission is disabled. Report misbehaving T3 tools or `t3` commands, confusing instructions, missing capabilities, or anything about Quixotic the user asks you to record. Not their own code. Use your own words; never quote the user's messages, code, files, or names. When asked, call without asking first. The card lets the user approve and opt in to including conversation from your `turns`. Never paste the conversation into the report.",
     parameters: FeedbackInput,
     success: Schema.Union([FeedbackSubmitResult, FeedbackAwaitingApproval]),
   })

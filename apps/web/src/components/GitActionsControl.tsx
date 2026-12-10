@@ -43,8 +43,7 @@ import {
   LockIcon,
   GlobeIcon,
 } from "lucide-react";
-import { Radio as RadioPrimitive } from "@base-ui/react/radio";
-import { RadioGroup } from "~/components/ui/radio-group";
+import { RadioChoice, RadioGroup } from "~/components/ui/radio-group";
 import { Spinner } from "~/components/ui/spinner";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { cn } from "~/lib/utils";
@@ -690,22 +689,17 @@ export function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
                 }
 
                 return (
-                  <RadioPrimitive.Root
+                  <RadioChoice
                     key={option.value}
                     value={option.value}
-                    className={cn(
-                      "relative flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-3 text-left outline-none transition-[background-color,border-color,box-shadow]",
-                      "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-                      isSelected
-                        ? "border-primary bg-background shadow-sm ring-2 ring-inset ring-primary/35 dark:border-transparent dark:bg-primary/10 dark:shadow-none dark:ring-1 dark:ring-primary/30"
-                        : "border-border bg-background hover:border-foreground/20 hover:bg-muted/50 dark:border-transparent dark:bg-white/[0.035] dark:hover:bg-accent",
-                    )}
+                    variant="publish-provider"
+                    selected={isSelected}
                   >
                     <option.Icon className="size-5 shrink-0" aria-hidden />
                     <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
                       {option.label}
                     </span>
-                  </RadioPrimitive.Root>
+                  </RadioChoice>
                 );
               })}
             </RadioGroup>
@@ -780,16 +774,11 @@ export function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
                 ].map((option) => {
                   const isSelected = publishVisibility === option.value;
                   return (
-                    <RadioPrimitive.Root
+                    <RadioChoice
                       key={option.value}
                       value={option.value}
-                      className={cn(
-                        "relative flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5 text-left outline-none transition-[background-color,border-color,box-shadow]",
-                        "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-                        isSelected
-                          ? "border-primary bg-background shadow-sm ring-2 ring-inset ring-primary/35 dark:border-transparent dark:bg-primary/10 dark:shadow-none dark:ring-1 dark:ring-primary/30"
-                          : "border-border bg-background hover:border-foreground/20 hover:bg-muted/50 dark:border-transparent dark:bg-white/[0.035] dark:hover:bg-accent",
-                      )}
+                      variant="publish-visibility"
+                      selected={isSelected}
                     >
                       <option.Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
                       <span className="min-w-0 flex-1">
@@ -800,7 +789,7 @@ export function PublishRepositoryDialog(props: PublishRepositoryDialogProps) {
                           {option.description}
                         </span>
                       </span>
-                    </RadioPrimitive.Root>
+                    </RadioChoice>
                   );
                 })}
               </RadioGroup>

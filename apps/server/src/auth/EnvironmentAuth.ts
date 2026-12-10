@@ -68,9 +68,9 @@ export const INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT = "administrative-bootstr
 /** Sessions and pairing links self-hosted relay minted for a device signed in to the linked account. */
 export const CLOUD_CONNECT_SUBJECT = "cloud-connect";
 /** Sessions established automatically between peers on the same EasyTier virtual mesh. */
-export const EASYTIER_MESH_SUBJECT_PREFIX = "easytier-mesh";
+const EASYTIER_MESH_SUBJECT_PREFIX = "easytier-mesh";
 /** Sessions established with the Public Gateway access password. */
-export const GATEWAY_PASSWORD_SUBJECT = "gateway-password";
+const GATEWAY_PASSWORD_SUBJECT = "gateway-password";
 
 function normalizeEasyTierClientKey(requestMetadata: AuthClientMetadata): string {
   const raw = [

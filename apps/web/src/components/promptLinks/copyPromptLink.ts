@@ -37,7 +37,11 @@ export function promptLinkFor(
   const trimmed = isAttachmentOnlyBootstrapPrompt(prompt) ? "" : prompt.trim();
   if (trimmed.length === 0 || trimmed.length > PROMPT_LINK_MAX_PROMPT_LENGTH) return null;
   const origin = appLinkOrigin();
-  return buildNewThreadLink({ prompt: trimmed, ...context, ...(origin === undefined ? {} : { origin }) });
+  return buildNewThreadLink({
+    prompt: trimmed,
+    ...context,
+    ...(origin === undefined ? {} : { origin }),
+  });
 }
 
 export function promptLinkRepositoryOf(

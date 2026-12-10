@@ -214,7 +214,9 @@ export const make = Effect.fn("desktopUpdate.desktopAppUpdate.make")(function* (
         });
         yield* Effect.uninterruptible(
           receiver.commitDesktopUpdate(requestId).pipe(
-            Effect.mapError((error) => failWith("Could not reach the Quixotic desktop app.", error)),
+            Effect.mapError((error) =>
+              failWith("Could not reach the Quixotic desktop app.", error),
+            ),
             Effect.tap(() => onHandoffAccepted()),
           ),
         );
