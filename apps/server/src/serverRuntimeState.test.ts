@@ -370,8 +370,11 @@ describe("server ownership", () => {
           assert.equal(result.failure._tag, "OlderBootServiceError");
           assert.equal(Runtime.getErrorExitCode(result.failure), 78);
           assert.include(result.failure.message, t3Home);
-          assert.include(result.failure.message, "t3 update");
-          assert.include(result.failure.message, "t3 service restart");
+          assert.include(result.failure.message, "`quixotic-cli update`");
+          assert.include(result.failure.message, "`quixotic-cli service restart`");
+          assert.include(result.failure.message, "`quixotic-cli service uninstall`");
+          assert.include(result.failure.message, "`quixotic-cli service install`");
+          assert.include(result.failure.message, `Pass \`--base-dir ${t3Home}\` to each command`);
           assert.include(result.failure.message, "No server was stopped");
         }
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

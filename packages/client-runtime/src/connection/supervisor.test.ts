@@ -2818,7 +2818,7 @@ describe("EnvironmentSupervisor routes", () => {
         const discoveryProcessed = yield* Deferred.make<void>();
         const discoveryStarted = yield* Deferred.make<void>();
         const finishDiscovery = yield* Deferred.make<void>();
-        const lateAddress = "https://fixture.tail1234.ts.net/";
+        const lateAddress = "http://192.168.1.20:3773/";
         const learned = yield* Ref.make<ReadonlyArray<string>>([]);
         const harness = yield* makeHarness({
           configEvents:
@@ -2837,7 +2837,7 @@ describe("EnvironmentSupervisor routes", () => {
                         version: 1 as const,
                         type: "snapshot" as const,
                         config: {
-                          directEndpoints: [{ kind: "tailnet", httpBaseUrl: lateAddress }],
+                          directEndpoints: [{ kind: "lan", httpBaseUrl: lateAddress }],
                         } as unknown as ServerConfig,
                       }),
                     ),
@@ -2898,7 +2898,7 @@ describe("EnvironmentSupervisor routes", () => {
         if (discovery === "withdrawn" || discovery === "omitted") {
           yield* Deferred.await(discoveryProcessed);
           expect(yield* Ref.get(learned)).toContain(
-            `learned:${TARGET.environmentId}:https://fixture.tail1234.ts.net`,
+            `learned:${TARGET.environmentId}:http://192.168.1.20:3773`,
           );
           expect((yield* SubscriptionRef.get(supervisor.state)).generation).toBe(1);
           return;
@@ -2911,7 +2911,7 @@ describe("EnvironmentSupervisor routes", () => {
           "BearerConnectionTarget",
         );
         expect(yield* Ref.get(learned)).toEqual([
-          `learned:${TARGET.environmentId}:${discovery !== "initial" ? "https://fixture.tail1234.ts.net" : "http://192.168.1.10:3773"}`,
+          `learned:${TARGET.environmentId}:${discovery !== "initial" ? "http://192.168.1.20:3773" : "http://192.168.1.10:3773"}`,
         ]);
       }),
   );

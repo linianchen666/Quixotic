@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as CodexReplay from "effect-codex-app-server/replay";
@@ -67,9 +68,6 @@ import {
 const FIRST_FINAL = "provider thread resume fixture first turn complete";
 const SECOND_FINAL = "provider thread resume fixture second turn complete";
 
-const decodeCodexTranscript = Schema.decodeUnknownEffect(
-  CodexReplay.CodexAppServerReplayTranscript,
-);
 const readRawTranscript = Effect.fn("readRecoveryTranscript")(function* (file: URL) {
   return yield* readProviderReplayTranscript(file);
 });
@@ -77,7 +75,9 @@ const readCodexTranscript = Effect.fn("readCodexRecoveryTranscript")(function* (
   const transcript = yield* readRawTranscript(
     new URL("./fixtures/provider_thread_resume/codex_transcript.ndjson", import.meta.url),
   );
-  return yield* decodeCodexTranscript(materializeReplayTranscriptWorkspace(transcript, workspace));
+  return yield* CodexOrchestratorReplayHarness.decodeTranscript(
+    materializeReplayTranscriptWorkspace(transcript, workspace),
+  );
 });
 const decodePromptPair = Schema.decodeUnknownEffect(Schema.Tuple([Schema.String, Schema.String]));
 const readClaudeSubagentResumeTranscript = Effect.fn("readClaudeSubagentResumeTranscript")(
@@ -341,6 +341,9 @@ describe("orchestrator replay recovery", () => {
           { ...options, recoverOnStartup: true },
         );
 
+        const replay = yield* Ref.get(driver.state);
+        assert.isNull(replay.failure);
+        assert.equal(replay.cursor, transcript.entries.length);
         assertBaseProjection({
           result,
           transcript,
