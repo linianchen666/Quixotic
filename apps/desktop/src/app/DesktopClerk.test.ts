@@ -429,7 +429,10 @@ it.effect.each(["startup", "open-url", "early-second-instance"] as const)(
           listeners.get("open-url")!(event, link);
           assert.strictEqual(event.preventDefault.mock.calls.length, 1);
         }
-        const delivery = readCodexAuthDelivery(yield* Effect.promise(() => delivered.promise), "https://quixotic.example.com");
+        const delivery = readCodexAuthDelivery(
+          yield* Effect.promise(() => delivered.promise),
+          "https://quixotic.example.com",
+        );
         assert.strictEqual(delivery?.environmentId, request.environmentId);
         assert.strictEqual(delivery?.instanceId, request.instanceId);
         assert.strictEqual(delivery?.flowId, request.flowId);

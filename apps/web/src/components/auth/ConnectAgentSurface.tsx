@@ -8,7 +8,6 @@ import {
   parseMcpApprovalCode,
 } from "@t3tools/contracts";
 import { managedRuntimeModeCeilingMessage } from "@t3tools/client-runtime/contract-labels";
-import { Radio as RadioPrimitive } from "@base-ui/react/radio";
 import { isLoopbackHost } from "@t3tools/shared/preview";
 import { EyeIcon, type LucideIcon } from "lucide-react";
 import type * as Context from "effect/Context";
@@ -31,7 +30,7 @@ import { runtimeModeConfig } from "../chat/runtimeModeConfig";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { RadioGroup } from "../ui/radio-group";
+import { RadioChoice, RadioGroup } from "../ui/radio-group";
 import { Spinner } from "../ui/spinner";
 import { StandalonePage, StandalonePageHeader } from "../ui/standalone-page";
 
@@ -467,16 +466,11 @@ export function AccessOption({
     disabledReason ??
     (description === undefined ? messages(accessConfig[access].description) : description);
   return (
-    <RadioPrimitive.Root
+    <RadioChoice
       value={access}
       disabled={disabledReason !== undefined}
-      className={cn(
-        "flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 text-left outline-none transition-[background-color,border-color,box-shadow]",
-        "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-        selected
-          ? "border-primary bg-background ring-2 ring-inset ring-primary/25 dark:border-transparent dark:bg-primary/10 dark:ring-1 dark:ring-primary/30"
-          : "border-border bg-background hover:bg-muted/50 dark:border-transparent dark:bg-white/[0.035] dark:hover:bg-accent",
-      )}
+      variant="access"
+      selected={selected}
     >
       <Icon
         aria-hidden
@@ -491,6 +485,6 @@ export function AccessOption({
           <span className="block text-xs text-muted-foreground">{detail}</span>
         )}
       </span>
-    </RadioPrimitive.Root>
+    </RadioChoice>
   );
 }

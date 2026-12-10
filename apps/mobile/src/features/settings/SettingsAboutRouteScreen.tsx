@@ -141,7 +141,9 @@ function AppSettingsSection() {
         label={gt("Open source licenses")}
         target="SettingsOpenSourceLicenses"
       />
-      {LEGAL_URL ? <SettingsRow icon="doc.text" label={gt("Legal")} fullScreenTarget="SettingsLegal" /> : null}
+      {LEGAL_URL ? (
+        <SettingsRow icon="doc.text" label={gt("Legal")} fullScreenTarget="SettingsLegal" />
+      ) : null}
       {updateCheckAvailable ? (
         <Pressable
           accessibilityLabel={gt("Version {version}", { version: versionLabel })}

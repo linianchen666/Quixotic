@@ -342,7 +342,9 @@ export function mergeLearnedRoutes(input: {
     }
     if (url === null || !reported.has(normalized(url)) || known.has(normalized(url))) return [];
     const targetNetwork = networkForOrigin(normalized(url));
-    if (sendsTokenInClear(saved, route, targetNetwork === "tailscale" || targetNetwork === "easytier")) {
+    if (
+      sendsTokenInClear(saved, route, targetNetwork === "tailscale" || targetNetwork === "easytier")
+    ) {
       return [];
     }
     known.add(normalized(url));

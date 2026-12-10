@@ -209,10 +209,7 @@ export function buildNewThreadLink(input: {
 const APP_SCHEME = /^(?:quixotic|t3code)(?:-[a-z]+)?:$/;
 const THREAD_PATH = /^\/([^/]+)\/([^/]+)\/?$/;
 
-export function promptLinkAppPath(
-  value: string,
-  hostedAppUrl?: string,
-): string | null {
+export function promptLinkAppPath(value: string, hostedAppUrl?: string): string | null {
   const url = parseUrl(value);
   if (!url) return null;
   if (APP_SCHEME.test(url.protocol)) {
@@ -222,7 +219,11 @@ export function promptLinkAppPath(
     const thread = url.host === "threads" ? THREAD_PATH.exec(url.pathname) : null;
     return thread ? `/${thread[1]}/${thread[2]}${url.search}` : null;
   }
-  if (url.origin !== LEGACY_HOSTED_APP_ORIGIN && (!hostedAppUrl || url.origin !== parseUrl(hostedAppUrl)?.origin)) return null;
+  if (
+    url.origin !== LEGACY_HOSTED_APP_ORIGIN &&
+    (!hostedAppUrl || url.origin !== parseUrl(hostedAppUrl)?.origin)
+  )
+    return null;
   if (url.pathname === "/new") return `/new${url.search}`;
   // The web app's own thread route is a link only with a prompt, so reloading a tab never asks.
   const thread = url.pathname.startsWith("/threads/")

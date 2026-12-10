@@ -58,7 +58,9 @@ export function isHostedStaticApp(url?: URL): boolean {
   }
 
   const hostedOrigin = configuredHostedAppUrl();
-  return hostedOrigin !== undefined && (url ?? new URL(window.location.href)).origin === hostedOrigin;
+  return (
+    hostedOrigin !== undefined && (url ?? new URL(window.location.href)).origin === hostedOrigin
+  );
 }
 
 export function readHostedPairingRequest(url: URL = new URL(window.location.href)) {

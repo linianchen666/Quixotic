@@ -155,6 +155,26 @@ const decodeCodexAppServerReplayTranscript = Schema.decodeUnknownEffect(
   CodexReplay.CodexAppServerReplayTranscript,
 );
 
+// Upstream recordings predate the fork. Adapt only the recorded client identity;
+// the wire request, response, capabilities and the replay comparator stay untouched.
+function adaptRecordedClientIdentity(
+  entry: CodexReplay.CodexAppServerReplayEntry,
+): CodexReplay.CodexAppServerReplayEntry {
+  if (entry.type !== "expect_outbound" || !Predicate.isObject(entry.frame)) return entry;
+  const { method, params } = entry.frame;
+  if (method !== "initialize" || !Predicate.isObject(params)) return entry;
+  const info = params.clientInfo;
+  if (!Predicate.isObject(info) || info.name !== "T3 Code" || info.title !== "T3 Code")
+    return entry;
+  return {
+    ...entry,
+    frame: {
+      ...entry.frame,
+      params: { ...params, clientInfo: { ...info, name: "Quixotic", title: "Quixotic" } },
+    },
+  };
+}
+
 export const CodexOrchestratorReplayHarness: OrchestratorV2ProviderReplayHarness<
   CodexReplay.CodexAppServerReplayTranscript,
   CodexOrchestratorReplayHarnessError
@@ -162,6 +182,10 @@ export const CodexOrchestratorReplayHarness: OrchestratorV2ProviderReplayHarness
   driver: CodexAdapterV2.CODEX_DRIVER_KIND,
   decodeTranscript: (transcript) =>
     decodeCodexAppServerReplayTranscript(transcript).pipe(
+      Effect.map((decoded) => ({
+        ...decoded,
+        entries: decoded.entries.map(adaptRecordedClientIdentity),
+      })),
       Effect.mapError(
         (cause) =>
           new CodexReplayTranscriptDecodeError({

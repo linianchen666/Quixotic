@@ -289,14 +289,16 @@ export const make = Effect.gen(function* () {
     Effect.provideService(FileSystem.FileSystem, fs),
     Effect.flatMap(
       Option.match({
-        onNone: () => Effect.fail(fail(`Could not set up the quixotic-cli launcher at ${launcher}.`)),
+        onNone: () =>
+          Effect.fail(fail(`Could not set up the quixotic-cli launcher at ${launcher}.`)),
         onSome: () => Effect.void,
       }),
     ),
   );
 
   const install: DesktopCliCommand["Service"]["install"] = Effect.gen(function* () {
-    if (!environment.isPackaged) return yield* fail("The quixotic-cli command needs an installed app.");
+    if (!environment.isPackaged)
+      return yield* fail("The quixotic-cli command needs an installed app.");
     yield* ensureLauncher;
     if (windows) {
       // PATH would split the folder at the `;`, leaving two wrong entries behind.
@@ -310,7 +312,9 @@ export const make = Effect.gen(function* () {
         yield* writeUserPath([...entries, binDirectory].join(";"));
         yield* fs
           .writeFileString(ownedPathMarker, `${binDirectory}\n`)
-          .pipe(Effect.mapError(() => fail("Added quixotic-cli to your PATH but could not record it.")));
+          .pipe(
+            Effect.mapError(() => fail("Added quixotic-cli to your PATH but could not record it.")),
+          );
       }
       return yield* state;
     }
@@ -401,7 +405,8 @@ export const make = Effect.gen(function* () {
       return yield* fail("Install the quixotic-cli command first.");
     }
     const setup = startupLine(installed.value);
-    if (setup === undefined) return yield* fail("Quixotic cannot add quixotic-cli to this shell's PATH.");
+    if (setup === undefined)
+      return yield* fail("Quixotic cannot add quixotic-cli to this shell's PATH.");
     const shadowedBy = yield* foreignFirstOnPath;
     if (Option.isSome(shadowedBy)) {
       return yield* fail(
@@ -445,7 +450,10 @@ export const make = Effect.gen(function* () {
           const present =
             (yield* exists(other)) || Option.isSome(yield* fs.readLink(other).pipe(Effect.option));
           if (present && (windows || !(yield* isOurLink(other)))) {
-            return yield* logInfo("left the quixotic-cli command to Settings beside another quixotic-cli", { other });
+            return yield* logInfo(
+              "left the quixotic-cli command to Settings beside another quixotic-cli",
+              { other },
+            );
           }
         }
       }

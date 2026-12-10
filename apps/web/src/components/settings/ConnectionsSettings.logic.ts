@@ -13,14 +13,12 @@ import {
 } from "~/environments/primary";
 import {
   type AdvertisedEndpoint,
-  type AuthClientMetadata,
   type AuthClientSession,
   type AuthGrantScope,
   type AuthPairingLink,
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
   type DesktopBridge,
-  type DesktopServerExposureState,
   type DesktopSshEnvironmentTarget,
   type DesktopUpdateState,
   type DesktopWslState,
@@ -63,17 +61,6 @@ type WslEnableBridge = Pick<DesktopBridge, "setWslBackendEnabled" | "setWslDistr
 /** Never offer loopback URLs as QR targets; scanning devices would connect to themselves. */
 export function isQrShareableEndpoint(endpoint: AdvertisedEndpoint): boolean {
   return endpoint.status !== "unavailable" && endpoint.reachability !== "loopback";
-}
-
-/** Desktop skips Tailscale probing until network/Serve is enabled to avoid macOS prompts; absence then
- * means unchecked. */
-export function missingTailscaleEndpointDescription(
-  state: Pick<DesktopServerExposureState, "mode" | "tailscaleServeEnabled"> | null,
-  resolve: MessageResolver = m,
-): string {
-  return state && state.mode !== "network-accessible" && !state.tailscaleServeEnabled
-    ? resolve(msg("Turn on Network access to detect Tailscale."))
-    : resolve(msg("Start Tailscale to set up HTTPS access through MagicDNS."));
 }
 
 export function resolveTailscaleServeBaseUrl(
@@ -507,31 +494,4 @@ export function resolveAccessEnvironmentId(input: {
     (input.environments.find((environment) => environment.connected) ?? input.environments[0])
       ?.environmentId ?? null
   );
-}
-
-/** A short name for a Relay device: its label, or what it runs on. */
-export function connectDeviceName(
-  {
-    client,
-  }: {
-    readonly client?: AuthClientMetadata | undefined;
-  },
-  resolve: MessageResolver = m,
-): string {
-  return client?.label ?? client?.os ?? client?.browser ?? resolve(msg("this device"));
-}
-
-/** How a Relay device describes itself. It can say anything, so the code is what to trust. */
-export function describeConnectDeviceClient(
-  {
-    client,
-  }: {
-    readonly client?: AuthClientMetadata | undefined;
-  },
-  resolve: MessageResolver = m,
-): string {
-  const bits = [client?.label, client?.os, client?.browser, client?.ipAddress].filter(
-    (value): value is string => typeof value === "string" && value.length > 0,
-  );
-  return bits.length > 0 ? [...new Set(bits)].join(" · ") : resolve(msg("Unknown device"));
 }

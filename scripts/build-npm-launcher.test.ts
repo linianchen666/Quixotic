@@ -133,7 +133,10 @@ it.layer(NodeServices.layer)("build-npm-launcher", (it) => {
         );
         assert.equal(manifest.name, "quixotic-cli");
         assert.equal(manifest.version, VERSION);
-        assert.deepStrictEqual(manifest.bin, { "quixotic-cli": "./bin/t3.mjs", t3: "./bin/t3.mjs" });
+        assert.deepStrictEqual(manifest.bin, {
+          "quixotic-cli": "./bin/t3.mjs",
+          t3: "./bin/t3.mjs",
+        });
         assert.isUndefined(manifest.dependencies);
         assert.isUndefined(manifest.optionalDependencies);
         assert.isAbove(npmReleaseDatabaseMigration(manifest) ?? 0, 0);

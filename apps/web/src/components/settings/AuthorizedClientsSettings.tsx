@@ -673,16 +673,16 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
     if (!validAddress || !addressChanged || isCreatingPairingLink) return;
     const dialogSession = pairingDialogSessionRef.current;
     setIsCreatingPairingLink(true);
-    try {
+    await (async () => {
       if (
         (await persistAddress(address ?? "")) &&
         dialogSession === pairingDialogSessionRef.current
       ) {
         handlePairingDialogOpenChange(false);
       }
-    } finally {
+    })().finally(() => {
       setIsCreatingPairingLink(false);
-    }
+    });
   };
 
   const handleCreatePairingLink = async () => {
@@ -696,7 +696,7 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
       return;
     const dialogSession = pairingDialogSessionRef.current;
     setIsCreatingPairingLink(true);
-    try {
+    await (async () => {
       if (devicePairingAddresses !== undefined && address !== null && addressChanged) {
         if (!(await persistAddress(address)) || dialogSession !== pairingDialogSessionRef.current) {
           return;
@@ -734,9 +734,9 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
           }),
         );
       }
-    } finally {
+    })().finally(() => {
       setIsCreatingPairingLink(false);
-    }
+    });
   };
 
   const togglePairingScope = (scope: AuthGrantScope, checked: boolean) => {
@@ -810,7 +810,9 @@ export const AuthorizedClientsHeaderAction = memo(function AuthorizedClientsHead
               ) : easyTier ? (
                 gt("Use this environment's address on your EasyTier network.")
               ) : (
-                gt("Use the public gateway IP or domain that forwards requests to this environment.")
+                gt(
+                  "Use the public gateway IP or domain that forwards requests to this environment.",
+                )
               )}
             </DialogDescription>
           </DialogHeader>

@@ -45,9 +45,9 @@ function webDocumentIdentity(value: string): string | null {
 }
 
 const ALLOWED_LEGAL_DOCUMENT_IDENTITIES = new Set(
-  ALLOWED_LEGAL_DOCUMENT_URLS.map((value) => value === null ? null : webDocumentIdentity(value)).filter(
-    (value): value is string => value !== null,
-  ),
+  ALLOWED_LEGAL_DOCUMENT_URLS.map((value) =>
+    value === null ? null : webDocumentIdentity(value),
+  ).filter((value): value is string => value !== null),
 );
 
 export function isLegalDocumentUrl(value: string): boolean {

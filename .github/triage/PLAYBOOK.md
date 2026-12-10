@@ -14,6 +14,6 @@ Use the existing source checkout when it matches the affected version. If needed
 
 Explain what you found and the evidence. Get the user's approval before modifying their application state or configuration. Let the user choose whether to prepare a new issue or add evidence to an existing report.
 
-Use the [triage issue template](https://github.com/linianchen666/Quixotic/issues/new?template=via-triage.yml) for a new report. Include the symptom, version, platform, reproduction steps, diagnosis, relevant evidence, and any workaround. Redact credentials, pairing URLs, local paths, and unrelated personal details. Keep vulnerabilities private and follow the [Quixotic security reporting instructions](../SECURITY.md).
+Use the [triage issue template](https://github.com/linianchen666/Quixotic/issues/new?template=via-triage.yml) for a new report. Include the symptom, version, platform, reproduction steps, diagnosis, relevant evidence, and any workaround. Redact credentials, pairing URLs, local paths, and unrelated personal details. Keep vulnerabilities private and follow the [Quixotic security reporting instructions](https://github.com/linianchen666/Quixotic/blob/main/SECURITY.md).
 
 Show the complete proposed title and body or comment, including the intended destination, before posting. Obtain the user's explicit confirmation for that exact text and destination. Report the URL after posting, and check whether an ambiguous request already succeeded before retrying.

@@ -67,7 +67,7 @@ describe("EasyTierMesh interface detection", () => {
 
     const localizedWintun: ReturnType<typeof NodeOS.networkInterfaces> = {
       Mihomo: [ipv4Entry("198.18.0.1", "198.18.0.1/15")],
-      "以太网": [{ ...ipv4Entry("192.168.1.10", "192.168.1.10/24"), mac: "aa:bb:cc:dd:ee:ff" }],
+      以太网: [{ ...ipv4Entry("192.168.1.10", "192.168.1.10/24"), mac: "aa:bb:cc:dd:ee:ff" }],
       "本地连接* 12": [ipv4Entry("10.126.126.10", "10.126.126.10/24")],
     };
     expect(detectLocalEasyTierInterface(localizedWintun, "win32")).toEqual({
@@ -91,7 +91,10 @@ describe("EasyTierMesh interface detection", () => {
 });
 
 describe("EasyTierMesh request trust boundary", () => {
-  const makeRequest = (remoteAddress: string | undefined, headers: Record<string, string> = {}) => ({
+  const makeRequest = (
+    remoteAddress: string | undefined,
+    headers: Record<string, string> = {},
+  ) => ({
     headers: Headers.fromInput(headers),
     source: {
       socket: { remoteAddress },

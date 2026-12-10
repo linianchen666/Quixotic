@@ -223,6 +223,23 @@ function MenuCheckboxItem({
   );
 }
 
+function MenuSegmentedRadioGroup(
+  props: Omit<React.ComponentProps<typeof MenuPrimitive.RadioGroup>, "className">,
+) {
+  return <MenuPrimitive.RadioGroup className="flex rounded-lg bg-input/40 p-0.5" {...props} />;
+}
+
+function MenuSegmentedRadioItem(
+  props: Omit<React.ComponentProps<typeof MenuPrimitive.RadioItem>, "className">,
+) {
+  return (
+    <MenuPrimitive.RadioItem
+      className="flex h-6 flex-1 cursor-pointer items-center justify-center text-muted-foreground outline-none first:rounded-l-md last:rounded-r-md data-disabled:cursor-not-allowed data-disabled:opacity-40 data-checked:bg-input/72 data-checked:text-foreground data-highlighted:text-foreground not-data-checked:data-highlighted:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+      {...props}
+    />
+  );
+}
+
 function MenuRadioGroup(props: MenuPrimitive.RadioGroup.Props) {
   return <MenuPrimitive.RadioGroup data-slot="menu-radio-group" {...props} />;
 }
@@ -396,8 +413,10 @@ export {
   MenuCheckboxItem,
   MenuCheckboxItem as DropdownMenuCheckboxItem,
   MenuRadioGroup,
+  MenuSegmentedRadioGroup,
   MenuRadioGroup as DropdownMenuRadioGroup,
   MenuRadioItem,
+  MenuSegmentedRadioItem,
   MenuRadioItem as DropdownMenuRadioItem,
   MenuRadioItemIndicator,
   MenuGroupLabel,

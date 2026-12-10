@@ -130,9 +130,7 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
         !readEnvironmentScope(environmentId, AuthRelayWriteScope)
       ) {
         reportUpdateFailure(
-          new Error(
-            m(msg("This connection needs permission to view and manage Relay settings.")),
-          ),
+          new Error(m(msg("This connection needs permission to view and manage Relay settings."))),
         );
         return false;
       }
@@ -195,9 +193,7 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
           reportUpdateFailure(
             new Error(
               m(
-                msg(
-                  "This connection needs the relay configuration permission to configure Relay.",
-                ),
+                msg("This connection needs the relay configuration permission to configure Relay."),
               ),
             ),
           );

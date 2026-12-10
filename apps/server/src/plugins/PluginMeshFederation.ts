@@ -140,7 +140,7 @@ function normalizeRemoteToolCallResult(payload: unknown): PluginToolCallResult {
   };
 }
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const host = yield* PluginHost.PluginHost;
   const meshOpt = yield* Effect.serviceOption(EasyTierMesh.EasyTierMesh);
   const httpClientOpt = yield* Effect.serviceOption(HttpClient.HttpClient);

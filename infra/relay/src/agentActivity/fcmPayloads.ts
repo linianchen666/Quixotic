@@ -1,6 +1,6 @@
+import { sha256 } from "@noble/hashes/sha2";
 import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
-import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
-import { hashTelemetryId } from "@t3tools/shared/telemetryId";
+import * as Hex from "effect/encoding/Hex";
 import {
   activityPhasePriority,
   TERMINAL_AGENT_ACTIVITY_DISPLAY_TTL_MS,
@@ -8,18 +8,14 @@ import {
 import { agentActivityExpiresAt } from "./agentActivityPayloads.ts";
 
 /**
- * Lets the device ignore pushes for an account it no longer has without FCM
- * seeing the account id. Builds before 2.4.0 only match the raw `user_id`.
+ * Match Android's SHA-256 of UTF-8 `userId:deviceId` so a device can reject pushes
+ * for a signed-out account. Never send the account ID to FCM, regardless of the
+ * reported app version. Legacy clients that only read `user_id` need an update.
  */
-export function androidRecipientData(userId: string, deviceId: string, appVersion: string | null) {
-  const readsHash =
-    appVersion !== null &&
-    parseSemver(appVersion) !== null &&
-    compareSemverVersions(appVersion, "2.4.0") >= 0;
+export function androidRecipientData(userId: string, deviceId: string, _appVersion: string | null) {
   return {
     device_id: deviceId,
-    user_hash: hashTelemetryId(`${userId}:${deviceId}`),
-    ...(readsHash ? {} : { user_id: userId }),
+    user_hash: Hex.encode(sha256(new TextEncoder().encode(`${userId}:${deviceId}`))),
   };
 }
 

@@ -103,10 +103,11 @@ it("does not offer to remove the only route a found-automatically route depends 
   const learned = mergeLearnedRoutes({
     entry: paired,
     activeRoute: LAN,
-    reported: [{ httpBaseUrl: "https://desk.tail1234.ts.net/", kind: "tailnet" }],
+    reported: [{ httpBaseUrl: "http://10.126.126.10:3773/", kind: "easytier" }],
     allowInsecure: true,
-  })!;
-  await using screen = await render(routesList(learned));
+  });
+  expect(learned).not.toBeNull();
+  await using screen = await render(routesList(learned!));
   await expect.element(screen.getByText(/found automatically/)).toBeVisible();
 
   expect(screen.getByRole("button", { name: "Remove LAN route" }).elements()).toHaveLength(0);

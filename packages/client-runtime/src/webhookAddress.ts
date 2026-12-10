@@ -29,7 +29,9 @@ export function webhookAddress(
     address: url.href,
     copyable: true,
     note: isLocalLoopbackHost(url.hostname)
-      ? resolve(msg("Only this computer can call this address. Link self-hosted relay for a public URL."))
+      ? resolve(
+          msg("Only this computer can call this address. Link self-hosted relay for a public URL."),
+        )
       : resolve(
           msg(
             "Works wherever this environment's address is reachable, for example over Tailscale or your own proxy. Link self-hosted relay for a public URL.",

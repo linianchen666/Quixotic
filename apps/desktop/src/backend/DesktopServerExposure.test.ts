@@ -338,39 +338,43 @@ describe("DesktopServerExposure", () => {
     ),
   );
 
-  it.effect("ignores Tailscale-only interfaces and keeps EasyTier-only hosts network-accessible", () =>
-    withHarness(
-      tailnetNetworkInterfaces,
-      Effect.gen(function* () {
-        const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
-        const state = yield* serverExposure.configureFromSettings({ port: 4173 });
-        assert.equal(state.mode, "local-only");
-        assert.equal((yield* serverExposure.backendConfig).bindHost, "127.0.0.1");
-      }),
-    ),
+  it.effect(
+    "ignores Tailscale-only interfaces and keeps EasyTier-only hosts network-accessible",
+    () =>
+      withHarness(
+        tailnetNetworkInterfaces,
+        Effect.gen(function* () {
+          const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+          const state = yield* serverExposure.configureFromSettings({ port: 4173 });
+          assert.equal(state.mode, "local-only");
+          assert.equal((yield* serverExposure.backendConfig).bindHost, "127.0.0.1");
+        }),
+      ),
   );
 
-  it.effect("keeps EasyTier-only hosts network-accessible and advertises the EasyTier endpoint", () =>
-    withHarness(
-      easyTierNetworkInterfaces,
-      Effect.gen(function* () {
-        const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
-        const state = yield* serverExposure.configureFromSettings({ port: 4173 });
-        assert.equal(state.mode, "network-accessible");
-        assert.equal(state.advertisedHost, "10.126.126.10");
-        assert.equal(state.endpointUrl, "http://10.126.126.10:4173");
-        assert.equal((yield* serverExposure.backendConfig).bindHost, "0.0.0.0");
+  it.effect(
+    "keeps EasyTier-only hosts network-accessible and advertises the EasyTier endpoint",
+    () =>
+      withHarness(
+        easyTierNetworkInterfaces,
+        Effect.gen(function* () {
+          const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+          const state = yield* serverExposure.configureFromSettings({ port: 4173 });
+          assert.equal(state.mode, "network-accessible");
+          assert.equal(state.advertisedHost, "10.126.126.10");
+          assert.equal(state.endpointUrl, "http://10.126.126.10:4173");
+          assert.equal((yield* serverExposure.backendConfig).bindHost, "0.0.0.0");
 
-        const endpoints = yield* serverExposure.getAdvertisedEndpoints;
-        assert.deepEqual(
-          endpoints.map((endpoint) => [endpoint.reachability, endpoint.httpBaseUrl]),
-          [
-            ["loopback", "http://127.0.0.1:4173/"],
-            ["private-network", "http://10.126.126.10:4173/"],
-          ],
-        );
-      }),
-    ),
+          const endpoints = yield* serverExposure.getAdvertisedEndpoints;
+          assert.deepEqual(
+            endpoints.map((endpoint) => [endpoint.reachability, endpoint.httpBaseUrl]),
+            [
+              ["loopback", "http://127.0.0.1:4173/"],
+              ["private-network", "http://10.126.126.10:4173/"],
+            ],
+          );
+        }),
+      ),
   );
 
   it.effect("preserves explicit LAN and HTTPS exposure overrides", () =>

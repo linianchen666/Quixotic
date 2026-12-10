@@ -107,8 +107,8 @@ function EmptyMobileClients() {
         </EmptyTitle>
         <EmptyDescription>
           <T>
-            Install Quixotic on your phone and sign in to Relay to get push notifications and
-            Live Activities.
+            Install Quixotic on your phone and sign in to Relay to get push notifications and Live
+            Activities.
           </T>
         </EmptyDescription>
       </EmptyHeader>

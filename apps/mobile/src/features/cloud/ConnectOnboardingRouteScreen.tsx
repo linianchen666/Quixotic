@@ -98,7 +98,9 @@ function ConfiguredConnectOnboardingRouteScreen() {
         ) : (
           <View collapsable={false} className="rounded-[24px] bg-grouped-card p-5">
             <Text className="text-sm leading-normal text-foreground-muted">
-              {gt("Sign in to your relay account to set up {product}.", { product: "Self-hosted relay" })}
+              {gt("Sign in to your relay account to set up {product}.", {
+                product: "Self-hosted relay",
+              })}
             </Text>
           </View>
         )}

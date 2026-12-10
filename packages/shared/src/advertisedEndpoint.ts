@@ -20,7 +20,7 @@ export interface CreateAdvertisedEndpointInput {
   readonly description?: string;
 }
 
-export function normalizeBasePathname(pathname: string): string {
+function normalizeBasePathname(pathname: string): string {
   const trimmed = pathname.replace(/\/+$/u, "");
   if (trimmed === "" || trimmed === "/") {
     return "/";
@@ -52,11 +52,7 @@ export function joinBaseUrlPath(baseUrl: string, pathname: string): string {
   const queryStart = pathname.indexOf("?");
   const hashStart = pathname.indexOf("#");
   const splitAt =
-    queryStart === -1
-      ? hashStart
-      : hashStart === -1
-        ? queryStart
-        : Math.min(queryStart, hashStart);
+    queryStart === -1 ? hashStart : hashStart === -1 ? queryStart : Math.min(queryStart, hashStart);
   const pathPart = splitAt === -1 ? pathname : pathname.slice(0, splitAt);
   const suffix = splitAt === -1 ? "" : pathname.slice(splitAt);
   const normalizedPathPart = pathPart.startsWith("/") ? pathPart : `/${pathPart}`;
@@ -77,7 +73,8 @@ export function resolveRpcSocketUrl(wsBaseUrl: string): URL {
   return url;
 }
 
-const IP_OR_LOCALHOST_HOST_PATTERN = /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[\da-f:.]+\])(?::\d+)?(?:\/|$)/iu;
+const IP_OR_LOCALHOST_HOST_PATTERN =
+  /^(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|\[[\da-f:.]+\])(?::\d+)?(?:\/|$)/iu;
 
 /**
  * Normalizes a user-entered EasyTier node or Public Gateway address.

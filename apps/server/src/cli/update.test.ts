@@ -627,7 +627,8 @@ it.layer(NodeServices.layer)("t3 update checks the database before switching", (
     stdoutInvalidUtf8: false,
     stderrInvalidUtf8: false,
   });
-  const blockedReason = "This database has migrations that Quixotic 0.1.8 does not know: 79_example.";
+  const blockedReason =
+    "This database has migrations that Quixotic 0.1.8 does not know: 79_example.";
 
   it.effect.each([
     {

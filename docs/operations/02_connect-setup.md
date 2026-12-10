@@ -39,8 +39,8 @@ Enable Clerk's Native API, add `quixotic-dev://app/` and `quixotic://app/` to th
 
 In Clerk **Native applications > Allowlist for mobile SSO redirect**, allow each variant's callback:
 
-| Variant     | Callback                                      |
-| ----------- | --------------------------------------------- |
+| Variant     | Callback                                    |
+| ----------- | ------------------------------------------- |
 | Development | `clerk://com.quixotic.app.dev.callback`     |
 | Preview     | `clerk://com.quixotic.app.preview.callback` |
 | Production  | `clerk://com.quixotic.app.callback`         |

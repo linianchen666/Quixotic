@@ -19,7 +19,7 @@ import * as LiveActivities from "./LiveActivities.ts";
 import * as FcmDeliveryQueueSender from "./FcmDeliveryQueueSender.ts";
 import * as FcmClient from "./FcmClient.ts";
 import * as FcmDeliveries from "./FcmDeliveries.ts";
-import { androidActivityData, fitFcmData } from "./fcmPayloads.ts";
+import { androidActivityData, androidRecipientData, fitFcmData } from "./fcmPayloads.ts";
 import { makeAggregateState } from "./agentActivityAggregate.ts";
 
 const aggregateFor = (states: ReadonlyArray<RelayAgentActivityState>) =>
@@ -208,6 +208,36 @@ function harness() {
     } satisfies FcmDeliveries.FcmDeliveryJob,
   };
 }
+
+describe("Android FCM recipient payload", () => {
+  it.effect.each(
+    [null, "not-a-version", "0.1.14", "2.3.0", "2.4.0", "2.5.1"].map((version) => ({
+      version,
+      label: version ?? "unknown",
+    })),
+  )("uses the Android device-bound digest without a raw ID for $label", ({ version }) =>
+    Effect.sync(() => {
+      // Matches the native Android fixture for the UTF-8 string "user:device".
+      expect(androidRecipientData("user", "device", version)).toEqual({
+        device_id: "device",
+        user_hash: "60a4ea94a99303630c40fff23f4de5c06a8f978289a3889f31edfac3b89f85d7",
+      });
+    }),
+  );
+
+  it("hashes UTF-8 and keeps account and device changes distinct", () => {
+    const selected = androidRecipientData("测试-🧪", "手机", null);
+    expect(selected.user_hash).toBe(
+      "b869edc90d21a1b61f2e4a6a12ca9a30ab85858703afec4047665143e02583d9",
+    );
+    expect(androidRecipientData("other-account", "手机", null).user_hash).not.toBe(
+      selected.user_hash,
+    );
+    expect(androidRecipientData("测试-🧪", "another-phone", null).user_hash).not.toBe(
+      selected.user_hash,
+    );
+  });
+});
 
 describe("Android delivery routing", () => {
   const secondState: RelayAgentActivityState = {
@@ -471,7 +501,8 @@ describe("Android delivery routing", () => {
         alert_title: "Fix notifications",
         alert_body: "Done: Project",
       });
-      expect(h.sent[0]?.data.user_id).toBe("user");
+      expect(h.sent[0]?.data.user_id).toBeUndefined();
+      expect(h.sent[0]?.data.user_hash).toBeDefined();
     }).pipe(Effect.provide(h.layer));
   });
 

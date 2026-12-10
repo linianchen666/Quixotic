@@ -387,7 +387,7 @@ export class PluginHost extends Context.Service<
   }
 >()("quixotic-cli/plugins/PluginHost") {}
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const envPluginsDir = Option.getOrUndefined(
     yield* Config.String("QUIXOTIC_PLUGINS_DIR").pipe(Config.option),

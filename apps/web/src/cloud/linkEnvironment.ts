@@ -110,10 +110,13 @@ const ensureRelayClientAvailable = Effect.fn("linkEnvironment.ensureRelayClientA
         message:
           installedStatus.status === "unsupported"
             ? m(
-                msg("Quixotic cannot install the relay client automatically on {platform}-{arch}.", {
-                  platform: installedStatus.platform,
-                  arch: installedStatus.arch,
-                }),
+                msg(
+                  "Quixotic cannot install the relay client automatically on {platform}-{arch}.",
+                  {
+                    platform: installedStatus.platform,
+                    arch: installedStatus.arch,
+                  },
+                ),
               )
             : m(msg("The relay client is still unavailable after installation.")),
       });
@@ -367,11 +370,7 @@ export const unlinkEnvironmentFromCloud: (input: {
       .pipe(
         Effect.mapError(
           decodedRelayClientError(
-            m(
-              msg(
-                "Disconnected locally, but Relay did not confirm it removed this environment",
-              ),
-            ),
+            m(msg("Disconnected locally, but Relay did not confirm it removed this environment")),
           ),
         ),
       );

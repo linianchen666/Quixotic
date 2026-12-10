@@ -54,7 +54,8 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
   const windows = platform === "win32";
   if (Option.isNone(runtime)) {
     return yield* new CliInstallError({
-      reason: "Install a standalone Quixotic CLI build from https://github.com/linianchen666/Quixotic/releases, or use Settings in the desktop app.",
+      reason:
+        "Install a standalone Quixotic CLI build from https://github.com/linianchen666/Quixotic/releases, or use Settings in the desktop app.",
     });
   }
   const { executable, versionsDir, runtimeDir } = runtime.value;
@@ -211,7 +212,9 @@ const reportInstalled = Effect.fn("cli.install.report")(function* (
       `${installed.binDir} is not on your PATH yet. In this PowerShell window, run:`,
     );
     yield* Console.log(`  ${installed.pathCommand}`);
-    return yield* Console.log("Then run `quixotic-cli`. For new windows, add the folder to your PATH.");
+    return yield* Console.log(
+      "Then run `quixotic-cli`. For new windows, add the folder to your PATH.",
+    );
   }
   yield* Console.log(`${installed.binDir} is not on your PATH yet. Add it with:`);
   yield* Console.log(`  ${installed.pathCommand}`);
@@ -364,7 +367,10 @@ export const offerCliInstall = Effect.fn("cli.install.offer")(function* <E, R, E
   yield* installCli().pipe(
     Effect.flatMap(reportInstalled),
     Effect.catch((error) =>
-      Effect.andThen(saveDecline, Console.error(`Could not install Quixotic CLI: ${error.message}`)),
+      Effect.andThen(
+        saveDecline,
+        Console.error(`Could not install Quixotic CLI: ${error.message}`),
+      ),
     ),
   );
   yield* Console.log("");

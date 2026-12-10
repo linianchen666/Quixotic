@@ -7,7 +7,7 @@ import * as Redacted from "effect/Redacted";
 import * as ServerConfig from "../config.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 
-export const GATEWAY_PASSWORD_SECRET_NAME = "easytier-gateway-password-hash";
+const GATEWAY_PASSWORD_SECRET_NAME = "easytier-gateway-password-hash";
 export const GATEWAY_PASSWORD_MIN_LENGTH = 4;
 
 const SCRYPT_PREFIX = "scrypt:v1:";
@@ -41,13 +41,11 @@ export function verifyGatewayPasswordHash(candidate: string, encodedHash: string
   return NodeCrypto.timingSafeEqual(actual, expected);
 }
 
-export const readStoredGatewayPasswordHash = (
+const readStoredGatewayPasswordHash = (
   secretStore: ServerSecretStore.ServerSecretStore["Service"],
 ) =>
   secretStore.get(GATEWAY_PASSWORD_SECRET_NAME).pipe(
-    Effect.map(
-      Option.map((bytes) => new TextDecoder().decode(bytes).trim()),
-    ),
+    Effect.map(Option.map((bytes) => new TextDecoder().decode(bytes).trim())),
     Effect.map(Option.filter((value) => value.length > 0)),
     Effect.orElseSucceed(() => Option.none<string>()),
   );

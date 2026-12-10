@@ -862,6 +862,7 @@ describe("ManagedEndpointProvider", () => {
     return Effect.gen(function* () {
       const tunnels = yield* ManagedEndpointProvider.ManagedEndpointTunnelClient;
       expect(yield* tunnels.getConfiguration("tunnel-id")).toEqual({ ingress: [] });
+      expect(tunnels.disconnect).toBeUndefined();
     }).pipe(Effect.provide(layer));
   });
 
@@ -1529,60 +1530,78 @@ describe("ManagedEndpointProvider", () => {
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect("drops a live host's connectors only when deprovisioning is forced", () => {
-    const tunnelCalls: TunnelCall[] = [];
-    const persistent = makePersistentTunnelClient(tunnelCalls);
-    let connected = true;
-    const tunnelClient = ManagedEndpointProvider.ManagedEndpointTunnelClient.of({
-      ...persistent,
-      delete: (tunnelId) =>
-        connected
-          ? Effect.fail(
-              new ManagedEndpointProvider.ManagedEndpointTunnelClientError({
-                operation: "delete",
-                tunnelId,
-                cause: {
-                  _tag: "BadRequest",
-                  code: 1022,
-                  message:
-                    "This tunnel has active connections. Please stop all cloudflared replicas, or wait a few minutes for connections to close, then try again.",
-                },
-              }),
-            )
-          : persistent.delete(tunnelId),
-      disconnect: (tunnelId) =>
-        persistent.disconnect(tunnelId).pipe(
-          Effect.andThen(
-            Effect.sync(() => {
-              connected = false;
-            }),
-          ),
-        ),
-    });
-    const allocations = makeAllocations();
-    const layer = layerProvider(tunnelClient, makeDnsClient(), allocations);
-
-    return Effect.gen(function* () {
-      const provider = yield* ManagedEndpointProvider.ManagedEndpointProvider;
-      const key = { userId: "user_ABC", environmentId: "env_ABC" } as const;
-      yield* provider.provision({
-        ...key,
-        origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+  it.effect.each(["configured", "unavailable"] as const)(
+    "drops a live host's connectors only when deprovisioning is forced (disconnect %s)",
+    (capability) => {
+      const tunnelCalls: TunnelCall[] = [];
+      const { disconnect: _disconnect, ...ordinaryClient } =
+        makePersistentTunnelClient(tunnelCalls);
+      const failure = new ManagedEndpointProvider.ManagedEndpointTunnelClientError({
+        operation: "delete",
+        tunnelId: "tunnel-id",
+        cause: {
+          _tag: "BadRequest",
+          code: 1022,
+          message: "This tunnel has active connections.",
+        },
       });
-
-      const unforced = yield* Effect.flip(provider.deprovision(key));
-      expect(unforced.stage).toBe("delete-tunnel");
-      expect(tunnelCalls.some((call) => call.operation === "disconnect")).toBe(false);
-
-      expect(yield* provider.deprovision({ ...key, forceDisconnect: true })).toBe(true);
-      expect(
+      let connected = true;
+      const tunnelClient = ManagedEndpointProvider.ManagedEndpointTunnelClient.of({
+        ...ordinaryClient,
+        delete: (tunnelId) =>
+          connected
+            ? Effect.sync(() => tunnelCalls.push({ operation: "delete", input: tunnelId })).pipe(
+                Effect.andThen(Effect.fail(failure)),
+              )
+            : ordinaryClient.delete(tunnelId),
+        ...(capability === "configured"
+          ? {
+              disconnect: (tunnelId: string) =>
+                Effect.sync(() => {
+                  tunnelCalls.push({ operation: "disconnect", input: tunnelId });
+                  connected = false;
+                }),
+            }
+          : {}),
+      });
+      const allocations = makeAllocations();
+      const layer = layerProvider(tunnelClient, makeDnsClient(), allocations);
+      const tunnelOperations = () =>
         tunnelCalls
-          .filter((call) => call.operation === "disconnect" || call.operation === "delete")
-          .map((call) => call.operation),
-      ).toEqual(["disconnect", "delete"]);
-      expect(yield* allocations.get(key)).toBeNull();
-    }).pipe(Effect.provide(layer));
-  });
+          .filter(({ operation }) => operation === "disconnect" || operation === "delete")
+          .map(({ operation }) => operation);
+
+      return Effect.gen(function* () {
+        const provider = yield* ManagedEndpointProvider.ManagedEndpointProvider;
+        const key = { userId: "user_ABC", environmentId: "env_ABC" } as const;
+        yield* provider.provision({
+          ...key,
+          origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+        });
+
+        const unforced = yield* Effect.flip(provider.deprovision(key));
+        expect(unforced).toMatchObject({ stage: "delete-tunnel", cause: failure });
+        expect(tunnelOperations()).toEqual(["delete"]);
+        tunnelCalls.length = 0;
+
+        const forced = yield* Effect.result(
+          provider.deprovision({ ...key, forceDisconnect: true }),
+        );
+        if (capability === "unavailable") {
+          expect(forced).toMatchObject({
+            _tag: "Failure",
+            failure: { stage: "delete-tunnel", cause: failure },
+          });
+          expect(tunnelOperations()).toEqual(["delete"]);
+          expect((yield* allocations.get(key))?.tunnelId).toBe("tunnel-id");
+          return;
+        }
+        expect(forced).toMatchObject({ _tag: "Success", success: true });
+        expect(tunnelOperations()).toEqual(["delete", "disconnect", "delete"]);
+        expect(yield* allocations.get(key)).toBeNull();
+      }).pipe(Effect.provide(layer));
+    },
+  );
 
   it.effect("keeps the allocation when tunnel cleanup fails so unlink can retry", () => {
     const allocationCalls: AllocationCall[] = [];

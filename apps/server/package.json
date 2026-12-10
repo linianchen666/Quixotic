@@ -1,7 +1,7 @@
 {
   "name": "quixotic-cli",
-  "private": true,
   "version": "0.1.13",
+  "private": true,
   "license": "MIT",
   "repository": {
     "type": "git",

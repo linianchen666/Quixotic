@@ -14,7 +14,9 @@ export function MobileAppSettingsRow() {
   return (
     <SettingsRow
       {...searchableSetting("mobile-app")}
-      description={gt("Find companion builds in Quixotic releases. Pair your phone or tablet in Sharing & access.")}
+      description={gt(
+        "Find companion builds in Quixotic releases. Pair your phone or tablet in Sharing & access.",
+      )}
       control={
         <Popover>
           <PopoverTrigger render={<Button size="sm" variant="outline" />}>
@@ -23,7 +25,9 @@ export function MobileAppSettingsRow() {
           </PopoverTrigger>
           <PopoverPopup align="end">
             <div className="flex flex-col items-center gap-3">
-              <PopoverTitle><T>Quixotic releases</T></PopoverTitle>
+              <PopoverTitle>
+                <T>Quixotic releases</T>
+              </PopoverTitle>
               <p className="text-xs text-muted-foreground">
                 <T>Scan with your phone camera.</T>
               </p>
