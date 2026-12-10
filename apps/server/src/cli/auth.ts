@@ -282,7 +282,9 @@ const connectDeviceRevokeCommand = Command.make("revoke", {
 );
 
 const connectDeviceCommand = Command.make("connect-device").pipe(
-  Command.withDescription("Approve and revoke devices that reach this host through the self-hosted relay."),
+  Command.withDescription(
+    "Approve and revoke devices that reach this host through the self-hosted relay.",
+  ),
   Command.withSubcommands([
     connectDeviceListCommand,
     connectDeviceApproveCommand,

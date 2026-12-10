@@ -31,7 +31,7 @@ import {
 } from "../deploymentConfig.ts";
 import * as CloudflareApiPause from "./CloudflareApiPause.ts";
 import * as ManagedEndpointAllocations from "./ManagedEndpointAllocations.ts";
-import * as ManagedTunnelBinding from "./ManagedTunnelBinding.ts";
+import type * as ManagedTunnelBinding from "./ManagedTunnelBinding.ts";
 import * as ManagedTunnelLimits from "./ManagedTunnelLimits.ts";
 
 export class ManagedEndpointProvisioningNotConfigured extends Schema.TaggedError<ManagedEndpointProvisioningNotConfigured>()(
@@ -290,8 +290,8 @@ export class ManagedEndpointTunnelClient extends Context.Service<
       tunnelId: string,
     ) => Effect.Effect<string, ManagedEndpointTunnelClientError>;
     readonly delete: (tunnelId: string) => Effect.Effect<unknown, ManagedEndpointTunnelClientError>;
-    /** Rotates the tunnel secret and drops its connectors, so a live host no longer blocks deletion. */
-    readonly disconnect: (
+    /** Only explicitly configured bindings can rotate the tunnel secret and drop its connectors. */
+    readonly disconnect?: (
       tunnelId: string,
     ) => Effect.Effect<void, ManagedEndpointTunnelClientError>;
   }
@@ -959,11 +959,14 @@ const make = Effect.gen(function* () {
                 }),
             ),
           );
+          const disconnectTunnel = tunnels.disconnect;
           yield* deleteTunnel.pipe(
             Effect.catchTags({
               ManagedEndpointDeprovisioningFailed: (failure) =>
-                input.forceDisconnect === true && isManagedEndpointTunnelInUse(failure.cause)
-                  ? tunnels.disconnect(tunnelId).pipe(
+                input.forceDisconnect === true &&
+                disconnectTunnel !== undefined &&
+                isManagedEndpointTunnelInUse(failure.cause)
+                  ? disconnectTunnel(tunnelId).pipe(
                       Effect.mapError(
                         (cause) =>
                           new ManagedEndpointDeprovisioningFailed({
@@ -1615,13 +1618,18 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(ManagedEndpointProvider, make);
 
+type CloudflareTunnelClient = Omit<ManagedTunnelBinding.ManagedTunnelClient, "disconnect"> &
+  Partial<Pick<ManagedTunnelBinding.ManagedTunnelClient, "disconnect">>;
+
 export const layerCloudflareBindings = (
-  tunnelClient: ManagedTunnelBinding.ManagedTunnelClient,
+  tunnelClient: CloudflareTunnelClient,
   dnsClient: Cloudflare.DNS.ReadWriteDnsClient,
   alchemyRuntimeContext: Alchemy.BaseRuntimeContext,
 ) => {
   // Created once per isolate so its cached pause survives layer rebuilds.
   const cloudflare = makeCloudflareApiGate(alchemyRuntimeContext);
+  // The ordinary read/write binding cannot disconnect active connectors.
+  const disconnect = tunnelClient.disconnect?.bind(tunnelClient);
   return layer.pipe(
     Layer.provideMerge(
       Layer.unwrap(
@@ -1713,20 +1721,24 @@ export const layerCloudflareBindings = (
                       }),
                   ),
                 ),
-              disconnect: (tunnelId) =>
-                random.randomBytes(32).pipe(
-                  Effect.flatMap((secret) =>
-                    gate(tunnelClient.disconnect(tunnelId, Base64.encode(secret))),
-                  ),
-                  Effect.mapError(
-                    (cause) =>
-                      new ManagedEndpointTunnelClientError({
-                        operation: "disconnect",
-                        tunnelId,
-                        cause,
-                      }),
-                  ),
-                ),
+              ...(disconnect === undefined
+                ? {}
+                : {
+                    disconnect: (tunnelId: string) =>
+                      random.randomBytes(32).pipe(
+                        Effect.flatMap((secret) =>
+                          gate(disconnect(tunnelId, Base64.encode(secret))),
+                        ),
+                        Effect.mapError(
+                          (cause) =>
+                            new ManagedEndpointTunnelClientError({
+                              operation: "disconnect",
+                              tunnelId,
+                              cause,
+                            }),
+                        ),
+                      ),
+                  }),
             }),
             layerDnsClient({
               listRecords: (hostname) =>

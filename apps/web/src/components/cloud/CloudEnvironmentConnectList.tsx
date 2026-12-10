@@ -195,8 +195,7 @@ export function CloudEnvironmentConnectRows({
       return false;
     }
     const cause = squashAtomCommandFailure(result);
-    const message =
-      thrownErrorMessage(cause, m) ?? gt("Could not connect the Relay environment.");
+    const message = thrownErrorMessage(cause, m) ?? gt("Could not connect the Relay environment.");
     const traceId = findErrorTraceId(cause);
     console.error("[t3-connect] Could not connect environment", { message, traceId, cause });
     toastManager.add({

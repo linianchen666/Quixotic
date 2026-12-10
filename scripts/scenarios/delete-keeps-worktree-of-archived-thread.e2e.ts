@@ -26,7 +26,7 @@ const shareThenArchive = Effect.fn("scenario.shareThenArchive")(
       commandId: CommandId.make(yield* uuid),
       projectId: ProjectId.make(archived.thread.projectId),
       title: "Active thread",
-      titleRenamed: true,
+      generateTitle: false,
       modelSelection: { instanceId: ProviderInstanceId.make("devReplay"), model },
       runtimeMode: "full-access",
       interactionMode: "default",

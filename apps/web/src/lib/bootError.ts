@@ -29,7 +29,12 @@ export async function resolveTriageCommand(bridge: DesktopBridge | undefined) {
     const state = await bridge?.cliCommand.getState();
     // Windows reports onPath from its PATH entry alone; only an existing launcher proves it runs.
     if (state?.launcherPath) {
-      return state.onPath ? `${state.launcherPath.split(/[\\/]/).at(-1)?.replace(/\.cmd$/u, "")} triage` : `${launcherCommand(state.launcherPath)} triage`;
+      return state.onPath
+        ? `${state.launcherPath
+            .split(/[\\/]/)
+            .at(-1)
+            ?.replace(/\.cmd$/u, "")} triage`
+        : `${launcherCommand(state.launcherPath)} triage`;
     }
   } catch (error) {
     console.warn("Could not read the desktop CLI state.", error);
@@ -366,9 +371,7 @@ export function showBootError(error: unknown) {
       ? [
           link(
             DOWNLOAD_URL,
-            nightly
-              ? "Find a nightly build to reinstall"
-              : "Download and reinstall Quixotic",
+            nightly ? "Find a nightly build to reinstall" : "Download and reinstall Quixotic",
           ),
         ]
       : []),

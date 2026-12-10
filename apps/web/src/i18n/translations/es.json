@@ -2003,16 +2003,7 @@
   "7af7f00b85cc2930": "Confirmar acción",
   "8b418a02b73f49b8": "Esta acción requiere tu confirmación.",
   "e74139c17fab1fa1": "Confirmar",
-  "4a18481bea4b4ad5": "Nuevo dispositivo conectado a {environmentLabel}",
-  "4144ab6aa487528a": "{device} se conectó a través de {product}. ¿No fuiste tú? Revísalo.",
-  "a10cfdb27152c757": "{count, plural, one {{count} dispositivo se conectó} other {{count} dispositivos se conectaron}} a través de {product}. ¿No fuiste tú? Revísalos.",
-  "4672f332c89dbcd9": "Revisar",
-  "775a3e99e2638341": "Un dispositivo quiere conectarse a {environmentLabel}",
-  "a8befcb9f1c61f60": "{device}. Apruébalo solo si muestra el código {code}.",
-  "ac48cc297029db41": "Aprobar",
-  "c12ca3fea745def0": "No se pudo aprobar el dispositivo",
   "af63f05ed2f5eeb3": "Denegar",
-  "b735bab216b27041": "No se pudo denegar el dispositivo",
   "913fc23f62321556": "Elige una fecha y hora válidas en el futuro.",
   "9485a52216cfc0d5": "Introduce una duración positiva.",
   "9bc551235d78e133": "Tipo de programación",
@@ -3273,10 +3264,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "en el ordenador que abrió esta página"
-      ]
+      "c": [" ", "en el ordenador que abrió esta página"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3288,10 +3276,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· quien lo ejecute obtiene este acceso"
-      ]
+      "c": [" ", "· quien lo ejecute obtiene este acceso"]
     }
   ],
   "c54cc9c75db9dc58": "Aprueba solo un inicio de sesión que acabes de iniciar.",
@@ -5099,40 +5084,6 @@
   "fe4e834cd36123fe": "No hay clientes móviles",
   "5014138f042070c2": "Install Quixotic on your phone and sign in to Relay to get push notifications and Live Activities.",
   "de111af2fe5653a6": "No se pudieron cargar los clientes móviles",
-  "23a809d149c5ba75": "Relay settings",
-  "214a6b6cfcc1024c": "It's no longer on your Relay account.",
-  "fc7e6fa3f04fc924": "Relay settings",
-  "83a0e763474f61be": [
-    "¿Quitar ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " de este dispositivo?"
-  ],
-  "e4881cc289fa945c": "Esto olvida aquí su emparejamiento, sus credenciales y sus hilos en caché.",
-  "b483aa0cc47a9529": [
-    "It stays on your Relay account and keeps its host space. Deregister it in",
-    " ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " to free it."
-  ],
-  "e760452caa5c935f": [
-    "This doesn't change your Relay account. To deregister it there, use",
-    " ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    "."
-  ],
-  "3bd17825c03a079e": "Quitar de este dispositivo",
   "40585309ea6204b1": "Link a paid T3 Chat account for more Relay tunnels: up to {pro} with Pro, {premier} with Premier.",
   "fa83ec856513632c": "No vinculado",
   "24bab46ab33849d8": "Confirmas el vínculo en t3.chat.",
@@ -5255,24 +5206,11 @@
   "1ccae6b48df9cf15": "Conectando tu terminal",
   "b7aa2d5c48ae9770": "Redirecting to authorize Relay for your CLI…",
   "c1e1f0de3fe3b140": "Sign in to continue authorizing Relay for your CLI.",
-  "b6cc9af7a6d5e31b": "Publicar",
-  "a624f5a1c3936a6b": "Conectar dispositivos",
-  "7d9a7879a1f1649e": "Relay enabled",
-  "2e9c6998396a4887": "This environment is available to your other devices through Relay.",
-  "acc50a746fce3e63": "Este entorno publica la actividad de los agentes en tus clientes móviles.",
   "e03af7d3cfd26ce1": "Set up Relay",
   "eca1f26696b4e1c9": "Activando…",
-  "727a359ff0982832": "Publicar este entorno",
-  "0627a83314671c5b": "Make this environment available to your other devices through Relay.",
   "ef3f464ac2f3789d": "Publicar la actividad de los agentes",
-  "555844229bebd140": "Envía la actividad de este entorno a tus clientes móviles para recibir notificaciones push y Actividades en directo.",
   "7029b12d44165556": "Requerir aprobación para dispositivos nuevos",
-  "c486a2c7bf5e1d29": "Devices that sign in to your Relay account wait until someone already connected here approves them.",
-  "830c0d59f168e295": "Conecta tus dispositivos entre sí. Publica este entorno y conecta el resto, todo en un mismo lugar.",
-  "caaf2ca5395728f5": "No volver a mostrar",
-  "21d0ab2cb7685f9c": "Ahora no",
   "fb4516dffeebe159": "Terminado",
-  "a4461ecfdea68985": "Aún no hay otros entornos publicados en tu cuenta. Publica uno desde otro dispositivo y aparecerá aquí.",
   "45fb5ac2c21df202": "Comprobando la instalación actual",
   "0afc8b32e04965cf": "Esperando al instalador",
   "08e68823178c1e89": "Descargando el cliente del relay",
@@ -5303,12 +5241,6 @@
   "94d4efdfa061e791": "Mejora a T3 Chat Premier para tener hasta {premier} túneles.",
   "c514527399c1187f": "{used} de {limit} túneles en uso",
   "f9e5f7fb1322e407": "Relay tunnels in use",
-  "43c211068ab48950": "Cámbiate a Tailscale o consigue más túneles vinculando tu suscripción de T3 Chat (¡lo sentimos!)",
-  "0d2e28cc30790c9f": "Cámbiate a Tailscale o consigue más túneles mejorando tu suscripción de T3 Chat (¡lo sentimos!)",
-  "897c43fea0cdd373": "Cámbiate a Tailscale o da de baja un entorno que ya no uses (¡lo sentimos!)",
-  "2e8204f5adb9ab51": "Vincular T3 Chat",
-  "15d0b952ce2b6cf7": "Gestionar túneles",
-  "2851d4a61427a90d": "Te has quedado sin túneles (nos cuestan dinero).",
   "c752acb0b7088295": "Conectado",
   "a097631b7acab9d8": "Esperando aprobación…",
   "aabd9632196ee7e5": "Reconectando…",
@@ -8161,41 +8093,6 @@
   "ee07cdc25d1562d0": "Actualizar Codex",
   "c4e68ca143d1cb28": "Cambiar de cuenta",
   "d356add77d113720": "Desconectar",
-  "727b3bd11817b4a3": "Relay devices",
-  "2a2675972bd6818a": "¿Revocar {name}?",
-  "305e4fd592eb570a": "No se pudo revocar el dispositivo",
-  "c9ae6751db0ea9cb": [
-    "Esperando aprobación ·",
-    " ",
-    {
-      "t": "span",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "k": "_gt_value_2",
-        "v": "v"
-      }
-    }
-  ],
-  "d823dc6bc2f0b59f": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ". Apruébalo solo si el dispositivo que tienes delante muestra este código."
-  ],
-  "7c5eb60743d53f71": "Denegar",
-  "0ecf3435b0434d1b": [
-    "De confianza desde",
-    " ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    }
-  ],
-  "7a78fd108176027f": "No device has connected through Relay yet.",
   "0d644095a2e1392c": "Falló",
   "e8c316fda5a3c260": "Sin comprobar",
   "8e9e5ccf8dc2cd0f": "La API del portapapeles no está disponible al copiar el diagnóstico de la conexión.",
@@ -8216,8 +8113,6 @@
   "23f769dd2971059d": "Reintentar ahora",
   "0d67a123a8dd869d": "Copiar diagnóstico",
   "6d8afa770f773281": "Añadir ruta directa",
-  "90aadd4da681521f": "Activa el acceso a la red para detectar Tailscale.",
-  "2ed13ae3a2e16654": "Inicia Tailscale para configurar el acceso HTTPS mediante MagicDNS.",
   "bfd23dab48cdc7a8": "Descargando la actualización {version}",
   "aa3172300d041a08": "Actualización {version} descargada",
   "32ed25345c0b469c": "Actualización {version} disponible",
@@ -8234,8 +8129,6 @@
   "43c36a26d25fba3a": "Dispositivos de tu red privada",
   "35dba68d5e15dc72": "Accesible desde cualquier lugar",
   "7d9c752bffb47fdf": "Clientes de esta máquina",
-  "22f7724c0a097594": "este dispositivo",
-  "b8730462cf50f0f4": "Dispositivo desconocido",
   "75d9087378cc4822": "No se pudo actualizar la exposición de red.",
   "cda4a233b847393a": "No se pudo actualizar el acceso a la red",
   "6ab185bcfef51b89": "No se pudo revocar el enlace de emparejamiento.",
@@ -9968,9 +9861,6 @@
   ],
   "e3f32bcf2e8f7f4e": "Bytes lógicos por operación",
   "1f9cf5bf4b81c465": "Los contadores nativos identifican qué proceso lee o escribe. Estos contadores de nivel de aplicación identifican operaciones conocidas de T3 para poder relacionar los picos de procesos con rutas concretas de persistencia y registro.",
-  "1c7e27a265eb9452": "Approval for new devices is off, so a revoked device signed in to your Relay account can connect again on its own.",
-  "080160002915c666": "Requerir aprobación para dispositivos nuevos",
-  "73dd0f86f5363431": "El dispositivo tiene que aprobarse aquí antes de poder volver a conectarse.",
   "6c7762bd72cea808": "Reconectando: {error}",
   "6cced6a88a19f1f2": "Reconectando",
   "8cbb63fdff9fde72": "Falló la conexión: {error}",
@@ -9994,43 +9884,9 @@
   "2c23e82262a1f74f": "Más acciones para {label}",
   "15bce7dec2700d4d": "Ocultar rutas",
   "a214401e7be2b6a9": "Quitar de este dispositivo…",
-  "83ba40c169ed9de5": "Enable Relay",
-  "fe765101f28e67a5": "Your session does not have permission to manage Relay access.",
-  "ea931b3ac5d23a16": "Relay linked",
-  "7dc5dfa31e1a9186": "Relay tunnel disabled",
-  "25d339385782fc84": "Relay unlinked",
-  "9407b2ba666aa860": "This environment is available through Relay.",
-  "ebf9c79487306cb8": "Se quitó el túnel gestionado. La publicación de la actividad de agentes sigue activada.",
-  "8409dd6b966bd428": "This environment is no longer available through Relay.",
-  "56fa72e5aa8db558": "Actividad de agentes activada",
-  "b7b6f4935ef8d75c": "Actividad de agentes desactivada",
-  "95b0f50aa2aa3ec8": "Este entorno dejará de publicar la actividad de agentes.",
-  "bae33a191e594a99": "Webhooks retenidos sin conexión",
-  "ec53702aae463f49": "Los webhooks ya no se retienen",
-  "4fe0a340a4faa5a2": "Relay keeps webhook requests for up to 24 hours while this environment is offline.",
-  "805fc4acf3323143": "Las solicitudes a un entorno sin conexión ahora fallan. Lo que ya esté retenido se sigue entregando.",
-  "36edf957e4cb2e65": "Sign in to make this environment available to your other devices through Relay.",
-  "58cf755c6d5517a8": "This environment was removed from Relay. Turn it on to link it again.",
-  "f6fce6163b55b648": "Relay is on, but other devices cannot reach this environment.",
-  "16b36e4a9d440f1f": "Relay is on. Reachability has not been checked yet.",
-  "d35607e2f223788f": "Relay is out of sync. This environment is linked only to publish agent activity, so other devices cannot connect. Turn Relay on to repair it.",
-  "7826bdd4be0ef16a": "This environment was removed from Relay. Run `quixotic-cli connect link` on the host to link it again.",
-  "1d255d939a9fadd7": "Run `quixotic-cli connect link` on the host, then restart Quixotic there.",
-  "0a3123a6ce981075": "Inicia sesión para enviar la actividad a las notificaciones móviles y a las Actividades en directo.",
-  "0f38f73041b8b33f": "Send activity to mobile notifications and Live Activities without Relay.",
-  "5f8ca828eca1ce1a": "Publicar la actividad de agentes en los clientes móviles",
-  "8a28713a90b4408f": "Keep webhook requests for up to 24 hours while this environment is offline, then deliver them. Off: Relay only forwards requests and stores nothing.",
-  "b4cdd0400e43b2fc": "Retener las solicitudes de webhook mientras este entorno está sin conexión",
-  "7d7689d785456bf1": "Require approval for new Relay devices",
-  "da7029b74a481832": "Tu sesión no tiene permiso para gestionar el acceso.",
   "f7f8f978ca8711fa": "Relay",
-  "2c2a12fbdc300d03": "Para editar estos ajustes, empareja esta conexión con los permisos Ver relay y Gestionar relay.",
-  "830bb0f31f0fa2cd": "Click “Add environment” to pair another environment, or connect one from Relay.",
-  "0e4f42dd41b74e9a": "Haz clic en «Añadir entorno» para emparejar otro entorno.",
   "579a261154e2db62": "Copiar URL de MCP",
   "4a1e6124e121d54f": "Copiar ID de traza",
-  "8693499e957364d1": "Obtener más túneles",
-  "903d91cbbe864b52": "No hay entornos remotos guardados",
   "c6ecee717dfa118b": "Do",
   "47ef4ce689384c76": "Lu",
   "05b6ad57ddc9cf50": "Ma",

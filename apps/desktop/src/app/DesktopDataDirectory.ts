@@ -32,10 +32,7 @@ import { desktopStateDatabase, resolveDefaultDesktopBaseDir } from "./DesktopSta
 
 const { logInfo, logWarning, logError } = makeComponentLogger("desktop-data-directory");
 
-const EPHEMERAL_FILENAMES = new Set([
-  "server-runtime.json",
-  "desktop-update-in-progress.json",
-]);
+const EPHEMERAL_FILENAMES = new Set(["server-runtime.json", "desktop-update-in-progress.json"]);
 
 function isEphemeralFile(name: string): boolean {
   if (EPHEMERAL_FILENAMES.has(name)) return true;
@@ -99,7 +96,9 @@ const computeDirectorySize = Effect.fn("desktop.dataDirectory.computeSize")(func
 
   while (stack.length > 0) {
     const current = stack.pop()!;
-    const entries = yield* fs.readDirectory(current).pipe(Effect.orElseSucceed(() => [] as string[]));
+    const entries = yield* fs
+      .readDirectory(current)
+      .pipe(Effect.orElseSucceed(() => [] as string[]));
     for (const entry of entries) {
       const fullPath = path.join(current, entry);
       const info = yield* fs.lstat(fullPath).pipe(Effect.option);
@@ -123,7 +122,9 @@ const copyDirectoryRecursive = Effect.fn("desktop.dataDirectory.copyRecursive")(
 ): Effect.fn.Return<void, string> {
   yield* fs
     .makeDirectory(targetRoot, { recursive: true })
-    .pipe(Effect.mapError((error) => `Failed to create target directory: ${formatUnknownError(error)}`));
+    .pipe(
+      Effect.mapError((error) => `Failed to create target directory: ${formatUnknownError(error)}`),
+    );
 
   const queue: Array<{ readonly rel: readonly string[] }> = [{ rel: [] }];
 
@@ -132,9 +133,9 @@ const copyDirectoryRecursive = Effect.fn("desktop.dataDirectory.copyRecursive")(
     const srcDir = rel.length === 0 ? sourceRoot : path.join(sourceRoot, ...rel);
     const dstDir = rel.length === 0 ? targetRoot : path.join(targetRoot, ...rel);
 
-    const entries = yield* fs.readDirectory(srcDir).pipe(
-      Effect.mapError((error) => `Failed to read "${srcDir}": ${formatUnknownError(error)}`),
-    );
+    const entries = yield* fs
+      .readDirectory(srcDir)
+      .pipe(Effect.mapError((error) => `Failed to read "${srcDir}": ${formatUnknownError(error)}`));
 
     for (const entry of entries) {
       if (isEphemeralFile(entry)) continue;
@@ -142,15 +143,21 @@ const copyDirectoryRecursive = Effect.fn("desktop.dataDirectory.copyRecursive")(
       const srcPath = path.join(srcDir, entry);
       const dstPath = path.join(dstDir, entry);
 
-      const info = yield* fs.lstat(srcPath).pipe(
-        Effect.mapError((error) => `Failed to inspect "${srcPath}": ${formatUnknownError(error)}`),
-      );
+      const info = yield* fs
+        .lstat(srcPath)
+        .pipe(
+          Effect.mapError(
+            (error) => `Failed to inspect "${srcPath}": ${formatUnknownError(error)}`,
+          ),
+        );
 
       if (info.type === "Directory") {
         yield* fs
           .makeDirectory(dstPath, { recursive: true })
           .pipe(
-            Effect.mapError((error) => `Failed to create "${dstPath}": ${formatUnknownError(error)}`),
+            Effect.mapError(
+              (error) => `Failed to create "${dstPath}": ${formatUnknownError(error)}`,
+            ),
           );
         queue.push({ rel: entryRel });
         continue;
@@ -209,7 +216,9 @@ const verifyCopiedData = Effect.fn("desktop.dataDirectory.verifyCopiedData")(fun
 
     const dstInfo = yield* fs.stat(dstPath).pipe(Effect.option);
     if (Option.isNone(dstInfo) || dstInfo.value.type !== "File") {
-      return yield* Effect.fail(`Verification failed: "${rel}" is missing in the target directory.`);
+      return yield* Effect.fail(
+        `Verification failed: "${rel}" is missing in the target directory.`,
+      );
     }
     if (srcInfo.value.size > 0n && dstInfo.value.size === 0n) {
       return yield* Effect.fail(`Verification failed: "${rel}" in the target directory is empty.`);
@@ -405,11 +414,13 @@ export const layer = Layer.effect(
       // Verify target directory can be created and written before stopping any running backends.
       const now = yield* Clock.currentTimeMillis;
       const probePath = path.join(targetBaseDir, `.quixotic-write-probe-${now}`);
-      const writableCheck = yield* fs.makeDirectory(targetBaseDir, { recursive: true }).pipe(
-        Effect.andThen(fs.writeFileString(probePath, "ok")),
-        Effect.andThen(fs.remove(probePath, { force: true })),
-        Effect.result,
-      );
+      const writableCheck = yield* fs
+        .makeDirectory(targetBaseDir, { recursive: true })
+        .pipe(
+          Effect.andThen(fs.writeFileString(probePath, "ok")),
+          Effect.andThen(fs.remove(probePath, { force: true })),
+          Effect.result,
+        );
       if (Result.isFailure(writableCheck)) {
         return fail(
           `Cannot write to "${targetBaseDir}": ${formatUnknownError(writableCheck.failure)}`,
@@ -479,9 +490,12 @@ export const layer = Layer.effect(
       if (shouldCopy && input.deleteSource === true) {
         deletedSource = yield* removeDirectoryBestEffort(fs, path, environment.baseDir);
         if (!deletedSource) {
-          yield* logWarning("some files in the old data directory could not be removed immediately", {
-            previousBaseDir: environment.baseDir,
-          });
+          yield* logWarning(
+            "some files in the old data directory could not be removed immediately",
+            {
+              previousBaseDir: environment.baseDir,
+            },
+          );
         }
       }
 

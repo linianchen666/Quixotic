@@ -44,7 +44,14 @@ const setup = Effect.gen(function* () {
         ...env,
       }),
     );
-  return { root, npmPackage, runtimeDir, executable, link: path.join(binDir, "quixotic-cli"), provide };
+  return {
+    root,
+    npmPackage,
+    runtimeDir,
+    executable,
+    link: path.join(binDir, "quixotic-cli"),
+    provide,
+  };
 });
 
 it.layer(NodeServices.layer)("t3 install", (it) => {

@@ -97,10 +97,10 @@ export const normalizeIpv4Address = (host: string): string | null => {
   return parts === null ? null : parts.join(".");
 };
 
-export const ipv4ToUint32 = (host: string): number | null => {
+const ipv4ToUint32 = (host: string): number | null => {
   const parts = parseIpv4Address(host) ?? parseIpv4MappedIpv6Address(host);
   if (parts === null) return null;
-  return (((parts[0]! << 24) | (parts[1]! << 16) | (parts[2]! << 8) | parts[3]!) >>> 0);
+  return ((parts[0]! << 24) | (parts[1]! << 16) | (parts[2]! << 8) | parts[3]!) >>> 0;
 };
 
 export const uint32ToIpv4 = (value: number): string =>
@@ -139,7 +139,7 @@ export const isIpv4InCidr = (host: string, cidr: string): boolean => {
   if (parsed === null) return false;
   const ipInt = ipv4ToUint32(host);
   if (ipInt === null) return false;
-  return ((ipInt & parsed.mask) >>> 0) === parsed.network;
+  return (ipInt & parsed.mask) >>> 0 === parsed.network;
 };
 
 export const isRfc1918Ipv4 = (host: string): boolean => {

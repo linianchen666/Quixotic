@@ -9,11 +9,11 @@ import { render } from "../../../test/render";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 
 const mocks = vi.hoisted(() => ({
-  connectGatewayOrEasyTier: vi.fn<
-    (input: { readonly host: string; readonly password?: string }) => Promise<AtomCommandResult<void, Error>>
-  >(async () => AsyncResult.success(undefined)),
   connectPairing: vi.fn<
-    (input: { readonly host: string; readonly pairingCode: string }) => Promise<AtomCommandResult<void, Error>>
+    (input: {
+      readonly host: string;
+      readonly pairingCode: string;
+    }) => Promise<AtomCommandResult<void, Error>>
   >(async () => AsyncResult.success(undefined)),
 }));
 
@@ -23,7 +23,6 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
 }));
 vi.mock(import("~/connection/onboarding"), async (original) => ({
   ...(await original()),
-  connectGatewayOrEasyTier: mocks.connectGatewayOrEasyTier as never,
   connectPairing: mocks.connectPairing as never,
 }));
 
@@ -39,7 +38,11 @@ function Owner() {
         routeTarget={null}
         error={error}
         savedEnvironments={[]}
-        onOpenChange={setOpen}
+        onOpenChange={(nextOpen) => {
+          setOpen(nextOpen);
+          // The real ConnectionsSettings owner clears its controlled error on close.
+          if (!nextOpen) setError(null);
+        }}
         onErrorChange={setError}
       />
     </AppAtomRegistryProvider>
@@ -47,45 +50,52 @@ function Owner() {
 }
 
 describe("AddEnvironmentDialog", () => {
-  it("connects to a Public Gateway with password and clears inputs after close", async () => {
-    mocks.connectGatewayOrEasyTier.mockClear();
+  const trigger = () => page.getByRole("button", { name: "Add environment", exact: true });
+  const dialog = () => page.getByRole("dialog");
+  const host = () => dialog().getByRole("textbox", { name: "Host", exact: true });
+  const pairingCode = () => dialog().getByRole("textbox", { name: "Pairing code", exact: true });
+  const submit = () => dialog().getByRole("button", { name: "Add environment", exact: true });
+
+  it("pairs with a remote host and clears both inputs after close", async () => {
+    mocks.connectPairing.mockClear();
     await using _screen = await render(<Owner />);
 
-    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
-    await userEvent.fill(page.getByPlaceholder("203.0.113.10:3773"), "203.0.113.10:3773");
-    await userEvent.fill(
-      page.getByPlaceholder("Leave blank for direct EasyTier node"),
-      "gateway-secret",
-    );
-    await userEvent.click(page.getByRole("dialog").getByRole("button", { name: "Connect" }));
+    await userEvent.click(trigger());
+    await userEvent.fill(host(), "203.0.113.10:3773");
+    await userEvent.fill(pairingCode(), "PAIRCODE-ONE");
+    await userEvent.click(submit());
 
-    expect(mocks.connectGatewayOrEasyTier).toHaveBeenCalledExactlyOnceWith({
+    expect(mocks.connectPairing).toHaveBeenCalledExactlyOnceWith({
       host: "203.0.113.10:3773",
-      password: "gateway-secret",
+      pairingCode: "PAIRCODE-ONE",
     });
 
-    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
-    await expect.element(page.getByPlaceholder("203.0.113.10:3773")).toHaveValue("");
-    await expect
-      .element(page.getByPlaceholder("Leave blank for direct EasyTier node"))
-      .toHaveValue("");
+    await expect.element(dialog()).not.toBeInTheDocument();
+    await userEvent.click(trigger());
+    await expect.element(host()).toHaveValue("");
+    await expect.element(pairingCode()).toHaveValue("");
   });
 
-  it("shows connection errors and resets them when dismissed", async () => {
-    mocks.connectGatewayOrEasyTier.mockReset();
-    mocks.connectGatewayOrEasyTier.mockResolvedValueOnce(
-      AsyncResult.failure(Cause.fail(new Error("Invalid gateway password"))),
+  it("shows pairing errors and resets them when dismissed", async () => {
+    mocks.connectPairing.mockClear();
+    mocks.connectPairing.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Invalid pairing code"))),
     );
     await using _screen = await render(<Owner />);
 
-    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
-    await userEvent.fill(page.getByPlaceholder("203.0.113.10:3773"), "10.126.126.10:3773");
-    await userEvent.click(page.getByRole("dialog").getByRole("button", { name: "Connect" }));
+    await userEvent.click(trigger());
+    await userEvent.fill(host(), "10.126.126.10:3773");
+    await userEvent.fill(pairingCode(), "PAIRCODE-TWO");
+    await userEvent.click(submit());
 
-    await expect.element(page.getByText(/Invalid gateway password/)).toBeInTheDocument();
+    expect(mocks.connectPairing).toHaveBeenCalledExactlyOnceWith({
+      host: "10.126.126.10:3773",
+      pairingCode: "PAIRCODE-TWO",
+    });
+    await expect.element(dialog().getByText("Invalid pairing code")).toBeInTheDocument();
     await userEvent.keyboard("{Escape}");
-    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
-    await expect.element(page.getByText(/Invalid gateway password/)).not.toBeInTheDocument();
+    await expect.element(dialog()).not.toBeInTheDocument();
+    await userEvent.click(trigger());
+    await expect.element(dialog().getByText("Invalid pairing code")).not.toBeInTheDocument();
   });
 });

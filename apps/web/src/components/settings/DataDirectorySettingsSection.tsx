@@ -1,7 +1,4 @@
-import type {
-  DesktopDataDirectoryMode,
-  DesktopDataDirectoryState,
-} from "@t3tools/contracts";
+import type { DesktopDataDirectoryMode, DesktopDataDirectoryState } from "@t3tools/contracts";
 import { FolderOpenIcon, RotateCcwIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { T, useGT, Var } from "gt-react";
@@ -92,45 +89,48 @@ export function DataDirectorySettingsSection() {
 
   const runAction = async (action: PendingAction) => {
     if (!bridge?.migrateDataDirectory || submitting) return;
+    const migrateDataDirectory = bridge.migrateDataDirectory.bind(bridge);
     setSubmitting(true);
     setErrorMessage(null);
     setTargetHadExistingData(false);
-    try {
-      const result = await bridge.migrateDataDirectory(
-        action.mode === "migrate"
-          ? {
-              mode: "migrate",
-              targetBaseDir: action.targetBaseDir,
-              deleteSource: action.deleteSource,
-            }
-          : action.mode === "switch"
+    await (async () => {
+      try {
+        const result = await migrateDataDirectory(
+          action.mode === "migrate"
             ? {
-                mode: "switch",
+                mode: "migrate",
                 targetBaseDir: action.targetBaseDir,
+                deleteSource: action.deleteSource,
               }
-            : {
-                mode: "reset",
-              },
-      );
-      if (!result.ok) {
-        setErrorMessage(result.error ?? gt("Data directory operation failed."));
-        setTargetHadExistingData(result.targetHadExistingData === true);
+            : action.mode === "switch"
+              ? {
+                  mode: "switch",
+                  targetBaseDir: action.targetBaseDir,
+                }
+              : {
+                  mode: "reset",
+                },
+        );
+        if (!result.ok) {
+          setErrorMessage(result.error ?? gt("Data directory operation failed."));
+          setTargetHadExistingData(result.targetHadExistingData === true);
+          setPendingAction(null);
+          return;
+        }
         setPendingAction(null);
-        return;
+        toastManager.add({
+          type: "success",
+          title: result.relaunching
+            ? gt("Data directory updated. Restarting Quixotic…")
+            : gt("Data directory is already using the default location."),
+        });
+      } catch (error) {
+        setErrorMessage(error instanceof Error ? error.message : String(error));
+        setPendingAction(null);
       }
-      setPendingAction(null);
-      toastManager.add({
-        type: "success",
-        title: result.relaunching
-          ? gt("Data directory updated. Restarting Quixotic…")
-          : gt("Data directory is already using the default location."),
-      });
-    } catch (error) {
-      setErrorMessage(error instanceof Error ? error.message : String(error));
-      setPendingAction(null);
-    } finally {
+    })().finally(() => {
       setSubmitting(false);
-    }
+    });
   };
 
   const trimmedTarget = targetPath.trim();
@@ -144,7 +144,11 @@ export function DataDirectorySettingsSection() {
   };
 
   return (
-    <SettingsSection id="storage-data-directory-section" title={gt("User data directory")} variant="plain">
+    <SettingsSection
+      id="storage-data-directory-section"
+      title={gt("User data directory")}
+      variant="plain"
+    >
       <SettingsGroup>
         <SettingsRow
           {...setting("storage-data-directory")}
@@ -345,10 +349,7 @@ export function DataDirectorySettingsSection() {
                 <AlertDialogClose render={<Button variant="outline" disabled={submitting} />}>
                   <T>Cancel</T>
                 </AlertDialogClose>
-                <Button
-                  disabled={submitting}
-                  onClick={() => void runAction(pendingAction)}
-                >
+                <Button disabled={submitting} onClick={() => void runAction(pendingAction)}>
                   {submitting
                     ? gt("Working…")
                     : pendingAction.mode === "migrate"

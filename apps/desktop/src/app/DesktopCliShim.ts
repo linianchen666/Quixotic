@@ -10,7 +10,7 @@ import { makeComponentLogger } from "./DesktopObservability.ts";
 // AppImage mounts change each run; the launcher must mount the image itself.
 const { logInfo, logWarning } = makeComponentLogger("desktop-cli-shim");
 
-export const CLI_COMMAND_NAME = "quixotic-cli";
+const CLI_COMMAND_NAME = "quixotic-cli";
 export const MARKER = "Written by Quixotic: runs the desktop app's bundled CLI.";
 const LEGACY_MARKER = "Written by T3 Code: runs the desktop app's bundled t3 CLI.";
 

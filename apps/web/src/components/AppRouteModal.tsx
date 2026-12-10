@@ -17,7 +17,7 @@ import { requestWorkspaceFocus } from "../lib/workspaceFocus";
 import { useCloseAppModal } from "./sidebar/mainAppLocation";
 import { GlobalVoiceInputIndicator } from "./chat/GlobalVoiceInputIndicator";
 import { Button } from "./ui/button";
-import { DialogBackdrop } from "./ui/dialog";
+import { AppRouteDialogPopup, AppRouteDialogViewport, DialogBackdrop } from "./ui/dialog";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
 /**
@@ -101,7 +101,7 @@ export function AppRouteModal({
     >
       <DialogPrimitive.Portal>
         <DialogBackdrop />
-        <DialogPrimitive.Viewport
+        <AppRouteDialogViewport
           style={
             {
               "--app-modal-titlebar-height": `${nativeTitlebarHeight}px`,
@@ -109,9 +109,6 @@ export function AppRouteModal({
               "--app-modal-sm-top": `max(1.5rem, ${nativeTitlebarHeight}px)`,
             } as CSSProperties
           }
-          // Electron hit-tests drag regions under the backdrop regardless of z-index; without
-          // this, presses above the modal move the window instead of dismissing it.
-          className="fixed inset-0 z-50 flex items-center justify-center [-webkit-app-region:no-drag] sm:p-6 sm:pt-(--app-modal-sm-top) lg:p-10"
           onPointerDown={(event) => {
             backdropPressRef.current = event.target === event.currentTarget;
           }}
@@ -120,7 +117,7 @@ export function AppRouteModal({
             backdropPressRef.current = false;
           }}
         >
-          <DialogPrimitive.Popup
+          <AppRouteDialogPopup
             ref={popupRef}
             initialFocus={popupRef}
             finalFocus={(closeType) => {
@@ -136,7 +133,6 @@ export function AppRouteModal({
             aria-label={label}
             data-slot="dialog-popup"
             data-app-modal=""
-            className="relative flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-background max-sm:pt-(--app-modal-top-inset) max-sm:pb-safe text-foreground outline-none transition-[opacity,scale] duration-150 ease-out [-webkit-app-region:no-drag] data-ending-style:scale-[0.985] data-ending-style:opacity-0 data-starting-style:scale-[0.985] data-starting-style:opacity-0 sm:max-h-[60rem] sm:max-w-[80rem] sm:rounded-2xl sm:border sm:shadow-2xl/40"
           >
             {/* The emptied strip still moves the window, as the titlebar it replaces does. */}
             <div
@@ -145,8 +141,8 @@ export function AppRouteModal({
             />
             {children}
             <GlobalVoiceInputIndicator />
-          </DialogPrimitive.Popup>
-        </DialogPrimitive.Viewport>
+          </AppRouteDialogPopup>
+        </AppRouteDialogViewport>
       </DialogPrimitive.Portal>
     </DialogPrimitive.Root>
   );

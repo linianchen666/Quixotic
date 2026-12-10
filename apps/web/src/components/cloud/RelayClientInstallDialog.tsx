@@ -9,6 +9,7 @@ import {
   respondToRelayClientInstallConfirmation,
   subscribeRelayClientInstallDialog,
 } from "../../cloud/relayClientInstallDialog";
+import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -34,6 +35,10 @@ const installSteps: ReadonlyArray<{
 ];
 
 export function RelayClientInstallDialog() {
+  return hasCloudPublicConfig() ? <ConfiguredRelayClientInstallDialog /> : null;
+}
+
+function ConfiguredRelayClientInstallDialog() {
   const state = useSyncExternalStore(
     subscribeRelayClientInstallDialog,
     readRelayClientInstallDialogState,

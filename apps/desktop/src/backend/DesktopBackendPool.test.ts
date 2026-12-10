@@ -15,6 +15,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
+import { vi } from "vite-plus/test";
 
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
@@ -30,6 +31,15 @@ import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
 import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
 import * as DesktopBackendPool from "./DesktopBackendPool.ts";
 import type { DesktopBackendStartConfig } from "./DesktopBackendManager.ts";
+
+// Pool tests use synthetic PIDs. Keep recovery's process boundary fake here;
+// DesktopBackendRecovery.test.ts exercises recovery with real subprocesses.
+vi.mock(import("./DesktopBackendRecoveryProcess.ts"), () => ({
+  make: () => ({
+    track: () => Promise.resolve(() => Promise.resolve(undefined)),
+    recover: () => Promise.resolve(undefined),
+  }),
+}));
 
 // Models the spawner's release for a backend that ignores SIGTERM, without OS signals.
 const makeFakeBackendProcess = Effect.fn("test.makeFakeBackendProcess")(function* () {

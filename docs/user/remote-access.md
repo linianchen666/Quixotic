@@ -6,13 +6,13 @@ Drive T3 Code from your phone, browser (`app.t3.codes`), or another desktop app 
 
 T3 Connect links your host to your other devices without router port-forwarding.
 
-- **Desktop host**: Open **Settings → Sharing & access**, sign in, and turn on **T3 Connect** (note: closing the desktop app's last window stops its local server—use the [background service](./background-service.md) for unattended access).
+- **Desktop host**: Use the host CLI steps below to link the machine. Closing the desktop app's last window stops its local server; use the [background service](./background-service.md) for unattended access.
 - **CLI / headless host**: Run `t3 up` (or `t3 connect` / `t3 up --connect --lan --yes` for non-interactive scripts) and complete the printed sign-in link on any device. Check status with `t3 status [--json]`.
 - **Other devices**: Sign in to the same T3 Connect account and pick the environment.
 
 ### Approve new devices
 
-By default, any device signed into your T3 Connect account can connect. Turn on **Require approval for new devices** in **Settings → Sharing & access** on the host so new devices must present a short code (valid 10 minutes) that you approve from an existing device or via `t3 auth connect-device approve <code>`. Revoke devices anytime in **Settings → Sharing & access** or `t3 auth connect-device revoke <code>`.
+By default, any device signed into your T3 Connect account can connect. Set `"requireConnectDeviceApproval": true` in the host's `userdata/settings.json` so new devices must present a short code (valid 10 minutes) that you can approve from an already connected mobile app or with `t3 auth connect-device approve <code>` on the host. Use `t3 auth connect-device list` to find its approval code, and `t3 auth connect-device revoke <code>` to revoke its access.
 
 ### More machines with T3 Chat
 
@@ -74,7 +74,7 @@ This installs an AppArmor profile for Chrome's sandbox plus missing libraries an
 Link two T3 Code machines (beta) so agents on one can launch, message, delegate to, and manage threads on the other.
 
 1. Enable **Settings → Labs → Linked environments** on **both** machines (or `"linkedEnvironmentsEnabled": true` in `userdata/settings.json`).
-2. On the source machine, open **Settings → Environments → Linked environments → Link** (or drag from one machine's `+` to another on the Environments map, or run `t3 environment link <address> --pairing-code <code> --access <mode>`). Use **Link several…** or `--from <file>` for batch linking.
+2. On the source machine, open **Settings → Environments → Linked environments → Link** (or drag from one machine's `+` to another on the Environments map, or run `t3 environment link <address> --pairing-code <code> --access <mode>`). For batch linking, use **Link several…** on web or desktop, or pass `--from <file>` to the CLI.
 3. Links are one-way (tick **Also link … back** for two-way) and do not chain. Links expire after 30 days of inactivity and can be revoked in **Settings → Sharing & access** or **Forget**.
 
 - **Access boundary**: Agents never get more permissions on the target than the link's access level or their own thread mode. Below Full access, linked agents can only modify threads they started and skip project setup scripts.

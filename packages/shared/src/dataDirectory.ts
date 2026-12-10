@@ -19,10 +19,7 @@ const WINDOWS_DRIVE_ABSOLUTE_PATTERN = /^[A-Za-z]:[\\/]/;
 const WINDOWS_UNC_ABSOLUTE_PATTERN = /^\\\\[^\\/]+[\\/][^\\/]+/;
 const WINDOWS_DRIVE_ROOT_PATTERN = /^[A-Za-z]:[\\/]*$/;
 
-export function isAbsoluteDataDirectoryPath(
-  rawPath: string,
-  platform?: NodeJS.Platform,
-): boolean {
+function isAbsoluteDataDirectoryPath(rawPath: string, platform?: NodeJS.Platform): boolean {
   const trimmed = rawPath.trim();
   if (trimmed.length === 0) return false;
   if (platform === "win32") {
@@ -40,7 +37,7 @@ export function isAbsoluteDataDirectoryPath(
   return trimmed.startsWith("/");
 }
 
-export function isFilesystemRootPath(rawPath: string, platform: NodeJS.Platform): boolean {
+function isFilesystemRootPath(rawPath: string, platform: NodeJS.Platform): boolean {
   const trimmed = rawPath.trim();
   if (platform === "win32") {
     if (WINDOWS_DRIVE_ROOT_PATTERN.test(trimmed)) return true;
@@ -51,7 +48,7 @@ export function isFilesystemRootPath(rawPath: string, platform: NodeJS.Platform)
   return /^\/+$/.test(trimmed);
 }
 
-export function stripTrailingSeparators(rawPath: string, platform: NodeJS.Platform): string {
+function stripTrailingSeparators(rawPath: string, platform: NodeJS.Platform): string {
   const trimmed = rawPath.trim();
   if (platform === "win32") {
     const normalized = trimmed.replace(/\//g, "\\");

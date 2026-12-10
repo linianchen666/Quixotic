@@ -102,15 +102,14 @@ function parseMeshProxyPath(pathname: string): {
 }
 
 function isSignedCapabilitySubpath(subpath: string): boolean {
-  return (
-    subpath.startsWith("/api/assets/") ||
-    subpath.startsWith("/api/attachment-uploads/")
-  );
+  return subpath.startsWith("/api/assets/") || subpath.startsWith("/api/attachment-uploads/");
 }
 
 function parseWsTicketSubpath(
   subpath: string,
-): { readonly matched: true; readonly use: AuthWebSocketTicketUse | undefined } | { readonly matched: false } {
+):
+  | { readonly matched: true; readonly use: AuthWebSocketTicketUse | undefined }
+  | { readonly matched: false } {
   if (subpath === "/api/auth/websocket-ticket") {
     return { matched: true, use: undefined };
   }
@@ -241,10 +240,7 @@ const proxyWebSocketToPeer = Effect.fn("GatewayProxy.proxyWebSocketToPeer")(func
       }),
     ),
     input.invalidated,
-  ).pipe(
-    Effect.ensuring(Effect.sync(() => transport.destroy())),
-    Effect.ignoreCause,
-  );
+  ).pipe(Effect.ensuring(Effect.sync(() => transport.destroy())), Effect.ignoreCause);
   return HttpServerResponse.empty();
 });
 
@@ -433,4 +429,8 @@ const handleGatewayProxy = Effect.gen(function* () {
 // Exported for schema type check sanity
 export type GatewayProxyTicketResult = AuthWebSocketTicketResult;
 
-export const layer = HttpRouter.add("*", `${EASYTIER_MESH_PROXY_PREFIX}/:environmentId/*`, handleGatewayProxy);
+export const layer = HttpRouter.add(
+  "*",
+  `${EASYTIER_MESH_PROXY_PREFIX}/:environmentId/*`,
+  handleGatewayProxy,
+);

@@ -272,7 +272,11 @@ it("opens a linked machine's thread directly once this client is connected to it
   await expect.element(screen.getByRole("button")).not.toBeInTheDocument();
 });
 
-it("keeps a linked environment thread label when copying a table", async () => {
+it("keeps a linked environment thread label when copying a table", async ({ onTestFinished }) => {
+  vi.stubEnv("VITE_HOSTED_APP_URL", "https://quixotic.example");
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
   const { registry } = setup();
   using _registry = { [Symbol.dispose]: () => registry.dispose() };
   state.linked = new Map([["linked-vm", "fs-17"]]);
@@ -307,7 +311,7 @@ it("keeps a linked environment thread label when copying a table", async () => {
   const table = screen.container.querySelector("table")!;
   expect(serializeTableElementToCsv(table)).toBe("Thread,Status\nLinked thread,ready");
   expect(serializeTableElementToMarkdown(table)).toBe(
-    "| Thread | Status |\n| --- | --- |\n| [Linked thread](https://app.t3.codes/threads/linked-vm/there) | ready |",
+    "| Thread | Status |\n| --- | --- |\n| [Linked thread](https://quixotic.example/threads/linked-vm/there) | ready |",
   );
   expect(serializeTableElementToHtml(table)).toContain(">Linked thread</td>");
 });

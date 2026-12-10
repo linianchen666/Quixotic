@@ -965,7 +965,9 @@ export const make = Effect.gen(function* () {
           );
           break;
         case "disabled":
-          yield* Effect.logInfo("agent activity publishing disabled by self-hosted relay configuration");
+          yield* Effect.logInfo(
+            "agent activity publishing disabled by self-hosted relay configuration",
+          );
           break;
         case "enabled":
           yield* Effect.logInfo("agent activity publishing enabled", {

@@ -1296,6 +1296,7 @@ it("keeps opt-in chat decorations on the current thread and does not replay hist
   const rim = glow()!;
   expect(rim.getAttribute("aria-hidden")).toBe("true");
   expect(getComputedStyle(rim).pointerEvents).toBe("none");
+  expect(getComputedStyle(rim).boxShadow).toContain("inset");
 
   await act(() =>
     router.navigate({
@@ -1313,6 +1314,7 @@ it("keeps opt-in chat decorations on the current thread and does not replay hist
   await vi.waitFor(() => expect(pet()?.getAttribute("data-desk-pet")).toBe("working"));
   await act(() => emitThreadEvent(history.id, { type: "run.updated", payload: run }));
   await vi.waitFor(() => expect(glow()?.dataset.edgeGlow).toBe("completed"));
+  expect(getComputedStyle(glow()!).animationName).toBe("quixotic-edge-glow-completion");
 
   await act(() => {
     setUiExtensionEnabled("edge-glow", false);

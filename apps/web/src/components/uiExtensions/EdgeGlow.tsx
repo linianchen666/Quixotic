@@ -13,7 +13,7 @@ const tint = {
 } satisfies Record<Attention, string>;
 
 const rim =
-  "pointer-events-none absolute inset-0 z-20 select-none border border-current/40 inset-shadow-[0_0_14px_-4px_currentColor] forced-colors:hidden";
+  "pointer-events-none absolute inset-0 z-20 select-none border border-current/40 forced-colors:hidden";
 
 function CompletionPulse({ phase, muted }: { phase: RunPhase; muted: boolean }) {
   // Do not replay old results when opening a thread, enabling the feature or reconnecting.
@@ -26,7 +26,7 @@ function CompletionPulse({ phase, muted }: { phase: RunPhase; muted: boolean }) 
     <div
       aria-hidden="true"
       data-edge-glow="completed"
-      className={cn(rim, "quixotic-edge-glow-completed text-success", muted && "invisible")}
+      className={cn(rim, "text-success", muted && "invisible")}
     />
   );
 }

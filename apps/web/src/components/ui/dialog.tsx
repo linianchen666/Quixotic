@@ -93,6 +93,29 @@ function DialogBackdrop({
   );
 }
 
+// Keep the viewport out of Electron drag hit-testing so a backdrop press dismisses the route.
+function AppRouteDialogViewport(
+  props: Omit<React.ComponentProps<typeof DialogPrimitive.Viewport>, "className">,
+) {
+  return (
+    <DialogPrimitive.Viewport
+      className="fixed inset-0 z-50 flex items-center justify-center [-webkit-app-region:no-drag] sm:p-6 sm:pt-(--app-modal-sm-top) lg:p-10"
+      {...props}
+    />
+  );
+}
+
+function AppRouteDialogPopup(
+  props: Omit<React.ComponentProps<typeof DialogPrimitive.Popup>, "className">,
+) {
+  return (
+    <DialogPrimitive.Popup
+      className="relative flex size-full min-h-0 min-w-0 flex-col overflow-hidden bg-background max-sm:pt-(--app-modal-top-inset) max-sm:pb-safe text-foreground outline-none transition-[opacity,scale] duration-150 ease-out [-webkit-app-region:no-drag] data-ending-style:scale-[0.985] data-ending-style:opacity-0 data-starting-style:scale-[0.985] data-starting-style:opacity-0 sm:max-h-[60rem] sm:max-w-[80rem] sm:rounded-2xl sm:border sm:shadow-2xl/40"
+      {...props}
+    />
+  );
+}
+
 function DialogViewport({ className, ...props }: DialogPrimitive.Viewport.Props) {
   return (
     <DialogPrimitive.Viewport
@@ -281,4 +304,6 @@ export {
   DialogDescription,
   DialogPanel,
   DialogViewport,
+  AppRouteDialogPopup,
+  AppRouteDialogViewport,
 };

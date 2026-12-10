@@ -528,7 +528,10 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     resolveOptionPrecedence(
       normalizedFlags.easyTierCidr,
       Option.fromUndefinedOr(env.easyTierCidr),
-    ).pipe(Option.map((value) => value.trim()), Option.filter((value) => value.length > 0)),
+    ).pipe(
+      Option.map((value) => value.trim()),
+      Option.filter((value) => value.length > 0),
+    ),
   );
   const easyTierPeersRaw = Option.getOrUndefined(
     resolveOptionPrecedence(
@@ -565,7 +568,10 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     resolveOptionPrecedence(
       normalizedFlags.publicGatewayUrl,
       Option.fromUndefinedOr(env.publicGatewayUrl),
-    ).pipe(Option.map((value) => value.trim()), Option.filter((value) => value.length > 0)),
+    ).pipe(
+      Option.map((value) => value.trim()),
+      Option.filter((value) => value.length > 0),
+    ),
   );
   const staticDir = devUrl ? undefined : yield* ServerConfig.resolveStaticDir();
   const explicitHost = resolveOptionPrecedence(

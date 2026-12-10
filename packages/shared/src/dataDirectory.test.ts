@@ -25,9 +25,15 @@ describe("dataDirectory", () => {
 
   it("rejects malformed or relative pointer files", () => {
     expect(parseDataDirectoryPointer("not json", "linux")).toBeNull();
-    expect(parseDataDirectoryPointer(JSON.stringify({ version: 2, baseDir: "/tmp/a" }), "linux")).toBeNull();
-    expect(parseDataDirectoryPointer(JSON.stringify({ version: 1, baseDir: "relative/dir" }), "linux")).toBeNull();
-    expect(parseDataDirectoryPointer(JSON.stringify({ version: 1, baseDir: "D:relative" }), "win32")).toBeNull();
+    expect(
+      parseDataDirectoryPointer(JSON.stringify({ version: 2, baseDir: "/tmp/a" }), "linux"),
+    ).toBeNull();
+    expect(
+      parseDataDirectoryPointer(JSON.stringify({ version: 1, baseDir: "relative/dir" }), "linux"),
+    ).toBeNull();
+    expect(
+      parseDataDirectoryPointer(JSON.stringify({ version: 1, baseDir: "D:relative" }), "win32"),
+    ).toBeNull();
   });
 
   it("validates Windows and POSIX target directories safely", () => {

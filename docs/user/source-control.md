@@ -58,7 +58,7 @@ Turn on **Settings → Source control & issues → Review guides** to add a **Gu
 
 ### Pull request sharing across environments
 
-Disabled by default. In **Settings → Environments → Pull request sharing** (**Pull request routing** on mobile), opt in trusted environments to **Read PRs** or **Read and act** so review reads/actions can route through another connected environment signed into the same account on the same host (credentials never leave their machines). Enable on both source and target environments; only grant **Read and act** to environments you control.
+Disabled by default. On web or desktop, in **Settings → Environments → Pull request sharing**, opt in trusted environments to **Read PRs** or **Read and act** so review reads/actions can route through another connected environment signed into the same account on the same host (credentials never leave their machines). Enable on both source and target environments; only grant **Read and act** to environments you control.
 
 ## Linked pull requests and watching
 

@@ -586,23 +586,25 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
-  it.effect("keeps the upstream Windows installer GUID and enables wizard directory selection on Quixotic builds", () =>
-    Effect.gen(function* () {
-      const win = yield* createBuildConfig(
-        "win",
-        "nsis",
-        "0.1.12",
-        false,
-        false,
-        undefined,
-        undefined,
-      );
-      assert.nestedPropertyVal(win, "nsis.guid", "e9197887-efb3-55e0-985e-d6d3b5dd594a");
-      assert.nestedPropertyVal(win, "nsis.oneClick", false);
-      assert.nestedPropertyVal(win, "nsis.allowToChangeInstallationDirectory", true);
-      assert.nestedPropertyVal(win, "nsis.deleteAppDataOnUninstall", false);
-      assert.propertyVal(win, "appId", "com.quixotic.app");
-    }),
+  it.effect(
+    "keeps the upstream Windows installer GUID and enables wizard directory selection on Quixotic builds",
+    () =>
+      Effect.gen(function* () {
+        const win = yield* createBuildConfig(
+          "win",
+          "nsis",
+          "0.1.12",
+          false,
+          false,
+          undefined,
+          undefined,
+        );
+        assert.nestedPropertyVal(win, "nsis.guid", "e9197887-efb3-55e0-985e-d6d3b5dd594a");
+        assert.nestedPropertyVal(win, "nsis.oneClick", false);
+        assert.nestedPropertyVal(win, "nsis.allowToChangeInstallationDirectory", true);
+        assert.nestedPropertyVal(win, "nsis.deleteAppDataOnUninstall", false);
+        assert.propertyVal(win, "appId", "com.quixotic.app");
+      }),
   );
 
   it.effect("packages every platform with Node inspector flags off and run-as-Node left on", () =>

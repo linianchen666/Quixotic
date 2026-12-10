@@ -17,7 +17,13 @@ import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
-import { FetchHttpClient, HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpRouter,
+  HttpServer,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
 import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -72,7 +78,9 @@ const layerPeerProtectedRoutes = HttpRouter.use((router) =>
       "/ws",
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
-        const upgraded = yield* auth.authenticateWebSocketUpgrade(request, "rpc").pipe(Effect.option);
+        const upgraded = yield* auth
+          .authenticateWebSocketUpgrade(request, "rpc")
+          .pipe(Effect.option);
         if (upgraded._tag === "None") {
           return HttpServerResponse.jsonUnsafe({ error: "unauthorized" }, { status: 401 });
         }
@@ -122,9 +130,7 @@ const startIsolatedTestServer = (input: {
         easyTierCidr: input.easyTierCidr,
         ...(input.easyTierPeers ? { easyTierPeers: input.easyTierPeers } : {}),
         ...(input.gatewayMode ? { gatewayMode: true } : {}),
-        ...(input.gatewayPassword
-          ? { gatewayPassword: Redacted.make(input.gatewayPassword) }
-          : {}),
+        ...(input.gatewayPassword ? { gatewayPassword: Redacted.make(input.gatewayPassword) } : {}),
       })),
     ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: input.prefix })));
 

@@ -9,7 +9,9 @@ export function SettingsLegalRouteScreen() {
   if (!LEGAL_URL) {
     return (
       <SettingsScreen title={gt("Legal", { $context: "legal documents page title" })}>
-        <Text className="p-5 text-foreground-muted">{gt("No legal website is configured for this build.")}</Text>
+        <Text className="p-5 text-foreground-muted">
+          {gt("No legal website is configured for this build.")}
+        </Text>
       </SettingsScreen>
     );
   }

@@ -94,13 +94,13 @@ export function PairingRouteSurface({
     <StandalonePage>
       <StandalonePageHeader
         title={
-          isGatewayPasswordAuth
-            ? gt("Sign in to Public Gateway")
-            : gt("Pair with this environment")
+          isGatewayPasswordAuth ? gt("Sign in to Public Gateway") : gt("Pair with this environment")
         }
         description={
           isGatewayPasswordAuth
-            ? gt("Enter your gateway access password to control all EasyTier machines from this browser.")
+            ? gt(
+                "Enter your gateway access password to control all EasyTier machines from this browser.",
+              )
             : describeAuthGate(auth.bootstrapMethods, messages)
         }
       />

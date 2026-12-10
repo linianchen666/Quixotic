@@ -667,44 +667,44 @@ const layerPlatformConnectionSource = Layer.effect(
     const cacheRef = yield* Ref.make(new Map<string, CachedPlatformRegistration>());
     const rejectedRef = yield* Ref.make(new Map<string, RejectedSecondaryBootstrap>());
 
-  const loadEasyTierDirectPeerRegistration = Effect.fn(
-    "web.connectionPlatform.loadEasyTierDirectPeerRegistration",
-  )(function* (peer: {
-    readonly environmentId: EnvironmentId;
-    readonly label: string;
-    readonly httpBaseUrl: string;
-    readonly wsBaseUrl: string;
-  }) {
-    const issuedAtEpochMs = yield* Clock.currentTimeMillis;
-    const access = yield* bootstrapEasyTierMeshSession({
-      httpBaseUrl: peer.httpBaseUrl,
-      clientMetadata: currentClientMetadata(),
-      timeoutMs: 5_000,
-    }).pipe(Effect.mapError(mapRemoteEnvironmentError));
-    const connectionId = `easytier:${peer.environmentId}`;
-    return {
-      registration: new BearerConnectionRegistration({
-        target: new BearerConnectionTarget({
-          environmentId: peer.environmentId,
-          label: peer.label,
-          connectionId,
+    const loadEasyTierDirectPeerRegistration = Effect.fn(
+      "web.connectionPlatform.loadEasyTierDirectPeerRegistration",
+    )(function* (peer: {
+      readonly environmentId: EnvironmentId;
+      readonly label: string;
+      readonly httpBaseUrl: string;
+      readonly wsBaseUrl: string;
+    }) {
+      const issuedAtEpochMs = yield* Clock.currentTimeMillis;
+      const access = yield* bootstrapEasyTierMeshSession({
+        httpBaseUrl: peer.httpBaseUrl,
+        clientMetadata: currentClientMetadata(),
+        timeoutMs: 5_000,
+      }).pipe(Effect.mapError(mapRemoteEnvironmentError));
+      const connectionId = `easytier:${peer.environmentId}`;
+      return {
+        registration: new BearerConnectionRegistration({
+          target: new BearerConnectionTarget({
+            environmentId: peer.environmentId,
+            label: peer.label,
+            connectionId,
+          }),
+          profile: new BearerConnectionProfile({
+            connectionId,
+            environmentId: peer.environmentId,
+            label: peer.label,
+            httpBaseUrl: peer.httpBaseUrl,
+            wsBaseUrl: peer.wsBaseUrl,
+            network: "easytier",
+          }),
+          credential: new BearerConnectionCredential({ token: access.access_token }),
         }),
-        profile: new BearerConnectionProfile({
-          connectionId,
-          environmentId: peer.environmentId,
-          label: peer.label,
-          httpBaseUrl: peer.httpBaseUrl,
-          wsBaseUrl: peer.wsBaseUrl,
-          network: "easytier",
-        }),
-        credential: new BearerConnectionCredential({ token: access.access_token }),
-      }),
-      expiresAtEpochMs: secondaryBearerExpiresAtEpochMs(issuedAtEpochMs, access.expires_in),
-      refreshAtEpochMs: secondaryBearerRefreshAtEpochMs(issuedAtEpochMs, access.expires_in),
-    };
-  });
+        expiresAtEpochMs: secondaryBearerExpiresAtEpochMs(issuedAtEpochMs, access.expires_in),
+        refreshAtEpochMs: secondaryBearerRefreshAtEpochMs(issuedAtEpochMs, access.expires_in),
+      };
+    });
 
-  const buildPlatformRegistrations = Effect.gen(function* () {
+    const buildPlatformRegistrations = Effect.gen(function* () {
       const previous = yield* Ref.get(cacheRef);
       const nowEpochMs = yield* Clock.currentTimeMillis;
       const next = new Map<string, CachedPlatformRegistration>();
@@ -859,10 +859,7 @@ const layerPlatformConnectionSource = Layer.effect(
           httpBaseUrl: primaryHttpBaseUrl,
           ...(primaryBearerToken ? { bearerToken: primaryBearerToken } : {}),
           timeoutMs: 5_000,
-        }).pipe(
-          Effect.provide(PrimaryEnvironmentHttpLayer.layer),
-          Effect.option,
-        );
+        }).pipe(Effect.provide(PrimaryEnvironmentHttpLayer.layer), Effect.option);
         if (Option.isSome(meshStatus) && meshStatus.value.enabled) {
           const seenEnvironmentIds = new Set(
             registrations.map((registration) => registration.target.environmentId),

@@ -488,10 +488,9 @@ export function AddEnvironmentDialog({
     toastManager.add({
       type: "success",
       title: gt("Route added"),
-      description: gt(
-        "{environment} falls back to Relay when its other routes are unreachable.",
-        { environment: routeTarget.label },
-      ),
+      description: gt("{environment} falls back to Relay when its other routes are unreachable.", {
+        environment: routeTarget.label,
+      }),
     });
   };
   const renderRemoteModeBody = () => (

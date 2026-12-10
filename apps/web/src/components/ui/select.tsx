@@ -6,6 +6,7 @@ import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import type * as React from "react";
 
 import { cn } from "~/lib/utils";
+import { composerControlClassName, type ComposerControlSize } from "./composer-control-styles";
 
 const Select = SelectPrimitive.Root;
 
@@ -34,6 +35,22 @@ const selectTriggerVariants = cva(
     },
   },
 );
+
+function ComposerSelectTrigger({
+  className,
+  children,
+  size = "sm",
+  ...props
+}: Omit<SelectPrimitive.Trigger.Props, "className"> & {
+  className?: string | undefined;
+  size?: ComposerControlSize;
+}) {
+  return (
+    <SelectPrimitive.Trigger className={composerControlClassName(size, className)} {...props}>
+      {children}
+    </SelectPrimitive.Trigger>
+  );
+}
 
 function SelectTrigger({
   className,
@@ -208,6 +225,7 @@ function SelectGroupLabel(props: SelectPrimitive.GroupLabel.Props) {
 export {
   Select,
   SelectTrigger,
+  ComposerSelectTrigger,
   SelectButton,
   SelectValue,
   SelectPopup,

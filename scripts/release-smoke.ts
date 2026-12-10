@@ -220,15 +220,41 @@ function assertMissing(path: string, message: string): void {
   }
 }
 
+function assertNoInheritedTelemetryInWorkflows(): void {
+  const directory = NodePath.resolve(repoRoot, ".github/workflows");
+  const workflows = NodeFS.readdirSync(directory)
+    .filter((name) => /\.ya?ml$/u.test(name))
+    .sort();
+  if (workflows.length === 0) {
+    throw new Error("Release smoke could not find any workflow files.");
+  }
+
+  // Quixotic removed upstream's production telemetry hooks. The opt-in local
+  // OTLP export does not use these workflow settings.
+  const inheritedTelemetry = [
+    "Read production relay tracing config",
+    "relay-client-tracing",
+    "relay_client_tracing",
+    "T3CODE_RELAY_CLIENT_OTLP_TRACES_",
+    "T3CODE_TELEMETRY_CHANNEL",
+    "AXIOM_ORG_ID",
+    "AXIOM_TOKEN",
+  ];
+  for (const name of workflows) {
+    const workflow = NodeFS.readFileSync(NodePath.join(directory, name), "utf8");
+    for (const marker of inheritedTelemetry) {
+      if (workflow.includes(marker)) {
+        throw new Error(`Workflow ${name} must not reintroduce upstream telemetry (${marker}).`);
+      }
+    }
+  }
+}
+
+assertNoInheritedTelemetryInWorkflows();
+
 const tempRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-release-smoke-"));
 
 try {
-  NodeChildProcess.execFileSync(
-    process.execPath,
-    ["--test", NodePath.resolve(repoRoot, ".github/scripts/relay-state-output.test.cjs")],
-    { stdio: "inherit" },
-  );
-
   copyWorkspaceManifestFixture(tempRoot);
 
   NodeChildProcess.execFileSync(

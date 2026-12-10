@@ -70,7 +70,11 @@ export function codexAuthHandoffUrl(input: CodexAuthHandoff, development = false
   return url.toString();
 }
 
-export function readCodexAuthHandoff(value: string, development: boolean, hostedAppOrigin?: string) {
+export function readCodexAuthHandoff(
+  value: string,
+  development: boolean,
+  hostedAppOrigin?: string,
+) {
   try {
     const url = new URL(value);
     if (
@@ -94,7 +98,11 @@ export function readCodexAuthHandoff(value: string, development: boolean, hosted
 }
 
 /** Codes travel in a fragment, never in hosted web requests or a token store on the helper. */
-export function codexAuthDeliveryUrl(input: CodexAuthHandoff, callbackUrl: string, hostedAppOrigin?: string) {
+export function codexAuthDeliveryUrl(
+  input: CodexAuthHandoff,
+  callbackUrl: string,
+  hostedAppOrigin?: string,
+) {
   const request = codexAuthorizationRequest(input.authorizationUrl);
   codexCallbackUrl(callbackUrl, request.redirectUri, request.state);
   const destination = providerAuthReturnUrl(input.returnUrl, hostedAppOrigin);

@@ -108,86 +108,93 @@ export function EasyTierSettingsSection({
     if (!httpBaseUrl || isScanning) return;
     setIsScanning(true);
     setError(null);
-    try {
-      const next = await Effect.runPromise(
-        refreshEasyTierMeshStatus({
-          httpBaseUrl,
-          ...(bearerToken ? { bearerToken } : {}),
-          timeoutMs: 12_000,
-        }).pipe(Effect.provide(makeEasyTierHttpLayer(bearerToken))),
-      );
-      setStatus(next);
-      toastManager.add({
-        type: "success",
-        title: gt("EasyTier scan complete"),
-        description:
-          next.peers.length === 0
-            ? gt("No other Quixotic nodes found on the EasyTier subnet.")
-            : gt("{count, plural, one {Found {count} EasyTier node.} other {Found {count} EasyTier nodes.}}", {
-                count: next.peers.length,
-              }),
-      });
-    } catch (cause) {
-      const message =
-        cause instanceof Error
-          ? (thrownErrorMessage(cause, m) ?? cause.message)
-          : gt("Could not scan EasyTier peers.");
-      setError(message);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt("EasyTier scan failed"),
-          description: message,
-        }),
-      );
-    } finally {
+    await (async () => {
+      try {
+        const next = await Effect.runPromise(
+          refreshEasyTierMeshStatus({
+            httpBaseUrl,
+            ...(bearerToken ? { bearerToken } : {}),
+            timeoutMs: 12_000,
+          }).pipe(Effect.provide(makeEasyTierHttpLayer(bearerToken))),
+        );
+        setStatus(next);
+        toastManager.add({
+          type: "success",
+          title: gt("EasyTier scan complete"),
+          description:
+            next.peers.length === 0
+              ? gt("No other Quixotic nodes found on the EasyTier subnet.")
+              : gt(
+                  "{count, plural, one {Found {count} EasyTier node.} other {Found {count} EasyTier nodes.}}",
+                  {
+                    count: next.peers.length,
+                  },
+                ),
+        });
+      } catch (cause) {
+        const message =
+          cause instanceof Error
+            ? (thrownErrorMessage(cause, m) ?? cause.message)
+            : gt("Could not scan EasyTier peers.");
+        setError(message);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("EasyTier scan failed"),
+            description: message,
+          }),
+        );
+      }
+    })().finally(() => {
       setIsScanning(false);
-    }
+    });
   };
 
   const handleSaveGatewayPassword = async (password: string | null) => {
     if (!httpBaseUrl || isSavingPassword) return;
     setIsSavingPassword(true);
-    try {
-      const result = await Effect.runPromise(
-        updateEasyTierGatewayPassword({
-          httpBaseUrl,
-          ...(bearerToken ? { bearerToken } : {}),
-          password,
-          timeoutMs: 8_000,
-        }).pipe(Effect.provide(makeEasyTierHttpLayer(bearerToken))),
-      );
-      setGatewayPasswordInput("");
-      setStatus((current) =>
-        current
-          ? {
-              ...current,
-              gatewayPasswordConfigured: result.configured,
-              gatewayMode: result.configured || current.gatewayMode,
-            }
-          : current,
-      );
-      toastManager.add({
-        type: "success",
-        title: result.configured
-          ? gt("Gateway access password saved")
-          : gt("Gateway access password cleared"),
-      });
-    } catch (cause) {
-      const message =
-        cause instanceof Error
-          ? (thrownErrorMessage(cause, m) ?? cause.message)
-          : gt("Could not update gateway password.");
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt("Could not update gateway password"),
-          description: message,
-        }),
-      );
-    } finally {
+    await (async () => {
+      try {
+        const result = await Effect.runPromise(
+          updateEasyTierGatewayPassword({
+            httpBaseUrl,
+            ...(bearerToken ? { bearerToken } : {}),
+            password,
+            timeoutMs: 8_000,
+          }).pipe(Effect.provide(makeEasyTierHttpLayer(bearerToken))),
+        );
+        setGatewayPasswordInput("");
+        setStatus((current) =>
+          current
+            ? {
+                ...current,
+                gatewayPasswordConfigured: result.configured,
+                gatewayMode: result.configured || current.gatewayMode,
+              }
+            : current,
+        );
+        toastManager.add({
+          type: "success",
+          title: result.configured
+            ? gt("Gateway access password saved")
+            : gt("Gateway access password cleared"),
+        });
+      } catch (cause) {
+        const message =
+          cause instanceof Error
+            ? (thrownErrorMessage(cause, m) ?? cause.message)
+            : gt("Could not update gateway password.");
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Could not update gateway password"),
+            description: message,
+          }),
+        );
+      }
+    })().finally(() => {
       setIsSavingPassword(false);
-    }
+    });
   };
 
   const trimmedGatewayAddress = gatewayAddressInput.trim();
@@ -222,21 +229,19 @@ export function EasyTierSettingsSection({
       <SettingsRow
         title={gt("EasyTier mesh")}
         description={
-          isLoading && status === null ? (
-            gt("Checking EasyTier network…")
-          ) : status?.localIp ? (
-            gt(
-              "Connected on {ip} ({cidr}). Machines on the same EasyTier subnet appear automatically in Environments with no pairing.",
-              {
-                ip: status.localIp,
-                cidr: status.cidr ?? status.localIp,
-              },
-            )
-          ) : (
-            gt(
-              "No EasyTier interface detected yet. Join your EasyTier virtual network on this machine to discover and connect peers automatically.",
-            )
-          )
+          isLoading && status === null
+            ? gt("Checking EasyTier network…")
+            : status?.localIp
+              ? gt(
+                  "Connected on {ip} ({cidr}). Machines on the same EasyTier subnet appear automatically in Environments with no pairing.",
+                  {
+                    ip: status.localIp,
+                    cidr: status.cidr ?? status.localIp,
+                  },
+                )
+              : gt(
+                  "No EasyTier interface detected yet. Join your EasyTier virtual network on this machine to discover and connect peers automatically.",
+                )
         }
         status={error ? <span className="block text-destructive">{error}</span> : null}
         control={
