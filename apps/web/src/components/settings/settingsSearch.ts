@@ -1517,6 +1517,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     secretProvidersOnly: true,
   },
   {
+    id: "local-ui-extensions",
+    title: msg("Interface extensions"),
+    to: "/settings/plugins",
+    searchTerms: [msg("edge glow reasoning effort slider desk pet paper bird")],
+  },
+  {
     id: "plugins",
     title: msg("Plugins"),
     to: "/settings/plugins",
@@ -1556,7 +1562,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/access": "connections",
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
-  "/settings/plugins": "environment",
+  "/settings/plugins": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,

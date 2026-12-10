@@ -22,6 +22,8 @@ import {
   MenuTrigger,
 } from "../ui/menu";
 import { Switch } from "../ui/switch";
+import { useUiExtensionEnabled } from "../uiExtensions/useUiExtensionEnabled";
+import { ComposerEffortSlider } from "./ComposerEffortSlider";
 import type { ComposerControlSize } from "./ComposerControl";
 import { ComposerPermissionsSection, type RuntimeModeOption } from "./ComposerFooterControls";
 import { composerFloatingLayerProps, focusCheckedPermission } from "./composerEventScope";
@@ -246,6 +248,15 @@ function ColumnRow(props: {
 }
 
 function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
+  if (event.target instanceof HTMLInputElement && event.target.hasAttribute("data-effort-slider")) {
+    const slider = event.target;
+    // Native Up/Down change the level. At either end, return the arrow to the column.
+    if (
+      !(event.key === "ArrowDown" && slider.value === slider.min) &&
+      !(event.key === "ArrowUp" && slider.value === slider.max)
+    )
+      return;
+  }
   const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
   if (
     !arrow &&
@@ -277,6 +288,7 @@ function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
 
 function EffortLevels(props: { traits: TraitsSelectionInput }) {
   const traits = useTraitsSelection(props.traits);
+  const sliderEnabled = useUiExtensionEnabled("effort-slider");
   const { effort, others } = columnControls(traits.selectDescriptors, traits.booleanDescriptors);
   if (traits.modelIsUnavailable) {
     return (
@@ -297,9 +309,30 @@ function EffortLevels(props: { traits: TraitsSelectionInput }) {
   // Ultrathink in the prompt locks the levels; the first option then holds the tab stop.
   const locked =
     effort?.descriptor.id === traits.primarySelectDescriptor?.id && traits.ultrathinkInBodyText;
+  const descriptor =
+    sliderEnabled && !locked && effort?.kind === "select" ? effort.descriptor : null;
+  const choices = descriptor ? selectableProviderOptionChoices(descriptor) : [];
+  const value = descriptor ? traits.selectValue(descriptor) : null;
+  const selectedIndex = choices.findIndex((choice) => choice.id === value);
+  // A range cannot represent an unknown or prompt-controlled value without inventing a selection.
+  const slider =
+    descriptor && choices.length > 1 && selectedIndex >= 0 ? (
+      <ComposerEffortSlider
+        key={JSON.stringify([
+          props.traits.instanceId,
+          props.traits.model,
+          descriptor.id,
+          choices.map((choice) => choice.id),
+        ])}
+        label={descriptor.label}
+        choices={choices}
+        selectedIndex={selectedIndex}
+        onPick={(id) => traits.changeSelect(descriptor, id)}
+      />
+    ) : null;
   return (
     <>
-      {effort ? <EffortRows control={effort} traits={traits} locked={locked} /> : null}
+      {slider ?? (effort ? <EffortRows control={effort} traits={traits} locked={locked} /> : null)}
       {others.length > 0 ? (
         <div
           className={cn("flex flex-col gap-0.5", effort && "mt-1 border-t border-border/70 pt-1")}
@@ -310,14 +343,14 @@ function EffortLevels(props: { traits: TraitsSelectionInput }) {
                 key={control.descriptor.id}
                 descriptor={control.descriptor}
                 traits={traits}
-                tabStop={(!effort || locked) && index === 0}
+                tabStop={(!effort || locked || slider !== null) && index === 0}
               />
             ) : (
               <OptionMenuRow
                 key={control.descriptor.id}
                 descriptor={control.descriptor}
                 traits={traits}
-                tabStop={(!effort || locked) && index === 0}
+                tabStop={(!effort || locked || slider !== null) && index === 0}
               />
             ),
           )}

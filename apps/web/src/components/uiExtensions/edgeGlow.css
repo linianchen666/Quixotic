@@ -1,0 +1,24 @@
+[data-edge-glow] {
+  box-shadow: inset 0 0 14px -4px currentColor;
+}
+
+@keyframes quixotic-edge-glow-completion {
+  0%,
+  35% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+[data-edge-glow="completed"] {
+  opacity: 0;
+  animation: quixotic-edge-glow-completion 1600ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-edge-glow="completed"] {
+    animation-timing-function: step-end;
+  }
+}

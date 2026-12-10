@@ -26,6 +26,7 @@ import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { LocalUiExtensionsSection } from "./LocalUiExtensionsSection";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -852,6 +853,7 @@ export function PluginsSettingsPanel() {
 
   return (
     <SettingsPageContainer>
+      <LocalUiExtensionsSection />
       {error ? (
         <Alert variant="error">
           <AlertTitle>{gt("Could not load plugin host")}</AlertTitle>
