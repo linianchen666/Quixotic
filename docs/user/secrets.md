@@ -1,8 +1,14 @@
 # Secrets
 
-Keep credentials in 1Password instead of storing raw values in T3 Code, and let agents request one-off secrets in a private card instead of chat history.
+Manage passwords for an environment, connect 1Password, or answer a one-off secret request in a private card.
 
-> Note: **Settings → Secrets** is in preview and may not appear in every build. In-thread secret request cards from agents work everywhere.
+## Reuse passwords on a host
+
+On a single-password request in the web or desktop app, choose **Remember on this host** and give the password a unique alias. The next time that host asks for a password, select its alias under **Saved on this host** to answer the request.
+
+Open **Settings → Secrets** to add, find, edit, or delete saved passwords for the selected environment. You can use the host, account, and note fields to tell entries apart. The host keeps these passwords encrypted. To use them over EasyTier, pair directly with the host.
+
+The external secret providers section appears when the host enables it.
 
 ## Connect 1Password
 

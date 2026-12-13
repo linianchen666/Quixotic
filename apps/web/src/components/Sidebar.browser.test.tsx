@@ -5,6 +5,7 @@ import {
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
+import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import * as shelfHooks from "../state/olderSettledShelf";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../lib/workspaceFocus";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -13,6 +14,7 @@ import {
   EnvironmentId,
   type LocalApi,
   ProjectId,
+  RunId,
   ThreadId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -61,6 +63,10 @@ vi.mock(import("../state/server"), async (original) => {
   const keybindings = compileResolvedKeybindingsConfig([
     { key: "mod+1", command: "thread.jump.1" },
     { key: "mod+2", command: "thread.jump.2" },
+    { key: "mod+3", command: "thread.jump.3" },
+    { key: "mod+4", command: "thread.jump.4" },
+    { key: "mod+5", command: "thread.jump.5" },
+    { key: "mod+6", command: "thread.jump.6" },
     { key: "mod+shift+[", command: "thread.previous" },
   ]);
   return { ...(await original()), primaryServerKeybindingsAtom: Atom.make(keybindings) };
@@ -196,6 +202,147 @@ describe("sidebar project folder new thread", () => {
 
     expect(startThread).toHaveBeenCalledExactlyOnceWith(dev1ProjectRef);
   });
+});
+
+describe("sidebar thread order", () => {
+  it.each([
+    { boringSidebarEnabled: false, sidebarThreadSortOrder: "created_at" },
+    { boringSidebarEnabled: false, sidebarThreadSortOrder: "updated_at" },
+    { boringSidebarEnabled: true, sidebarThreadSortOrder: "created_at" },
+    { boringSidebarEnabled: true, sidebarThreadSortOrder: "updated_at" },
+  ] as const)(
+    "restores threads after work with folders=$boringSidebarEnabled and sort=$sidebarThreadSortOrder",
+    async ({ boringSidebarEnabled, sidebarThreadSortOrder }) => {
+      using stack = new DisposableStack();
+      const previousSettings = getClientSettings();
+      stack.defer(() => __setClientSettingsForTests(previousSettings));
+      __setClientSettingsForTests({
+        ...DEFAULT_CLIENT_SETTINGS,
+        boringSidebarEnabled,
+        sidebarThreadSortOrder,
+        sidebarWorkingShelfEnabled: true,
+      });
+      for (const shelf of ["working", "snoozed", "settled"]) {
+        const key = `t3code:sidebar:${shelf}-expanded`;
+        const previous = localStorage.getItem(key);
+        stack.defer(() =>
+          previous === null ? localStorage.removeItem(key) : localStorage.setItem(key, previous),
+        );
+        if (shelf === "working") localStorage.removeItem(key);
+        else localStorage.setItem(key, "true");
+      }
+      using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+      const web = project("order-project");
+      const makeThread = (id: string, overrides: Partial<EnvironmentThreadShell> = {}) =>
+        makeThreadFixture({
+          environmentId: web.environmentId,
+          projectId: web.id,
+          id: ThreadId.make(id),
+          title: id,
+          ...overrides,
+        });
+      const pinned = makeThread("pinned", { pinnedAt: "2026-01-01", pinOrderKey: "a" });
+      const returningPin = makeThread("returning-pin", {
+        pinnedAt: "2026-01-01",
+        pinOrderKey: "b",
+      });
+      const active = makeThread("active", {
+        createdAt: "2026-01-02",
+        latestUserAuthoredMessageAt: "2026-01-02",
+        activeOrderKey: "a",
+      });
+      const returningActive = makeThread("returning-active", {
+        createdAt: boringSidebarEnabled ? "2026-01-01" : "2026-01-03",
+        latestUserAuthoredMessageAt: "2026-01-01",
+        activeOrderKey: "b",
+      });
+      const snoozed = makeThread("snoozed", { snoozedUntil: "2099-01-01" });
+      const settled = asLaunchingThread(
+        makeThread("settled", {
+          settledOverride: "settled",
+          settledAt: "2026-01-01",
+        }),
+      );
+      vi.mocked(useProjects).mockReturnValue([web]);
+      const configMock = vi.mocked(useServerConfigs);
+      const previousConfig = configMock.getMockImplementation();
+      stack.defer(() => {
+        if (previousConfig) configMock.mockImplementation(previousConfig);
+        else configMock.mockReset();
+      });
+      configMock.mockReturnValue(
+        new Map([
+          [web.environmentId, { scratchWorkspaceRoot: null } as unknown as EnvironmentServerConfig],
+        ]),
+      );
+      vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+      vi.mocked(useHandleNewThread).mockReturnValue({
+        activeDraftThread: null,
+        activeThread: null,
+        defaultProjectRef: scopeProjectRef(web.environmentId, web.id),
+        defaultProjectFallbackReady: true,
+        handleNewThread: vi.fn(),
+        routeDraftId: null,
+        routeThreadRef: null,
+      });
+      const showThreads = (pin: EnvironmentThreadShell, inbox: EnvironmentThreadShell) =>
+        vi
+          .mocked(useQuietThreadShells)
+          .mockReturnValue([settled, inbox, snoozed, active, pin, pinned]);
+      const tree = () => (
+        <SidebarProvider>
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </SidebarProvider>
+      );
+      const originalOrder = [pinned, returningPin, active, returningActive, snoozed, settled];
+      showThreads(returningPin, returningActive);
+      await using screen = await render(tree());
+      const keyOf = (thread: EnvironmentThreadShell) =>
+        scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+      const renderedKeys = () =>
+        [...screen.container.querySelectorAll<HTMLElement>("li[data-thread-item]")].map(
+          (row) => row.dataset.threadItem,
+        );
+      const activeFolder = () =>
+        screen.container
+          .querySelector(`[data-thread-item="${keyOf(returningActive)}"] [data-sidebar-parent]`)
+          ?.getAttribute("data-sidebar-parent");
+      const originalFolder = activeFolder();
+      if (boringSidebarEnabled) expect(originalFolder).toMatch(/^folder:/);
+      expect(renderedKeys()).toEqual(originalOrder.map(keyOf));
+
+      showThreads(asLaunchingThread(returningPin), asLaunchingThread(returningActive));
+      await screen.rerender(tree());
+      const workingOrder = [returningActive, returningPin, pinned, active, snoozed, settled];
+      expect(renderedKeys()).toEqual(workingOrder.map(keyOf));
+      expect(activeFolder()).toBe("shelf:working");
+      for (const [index, thread] of workingOrder.entries()) {
+        const shortcut = index + 1;
+        await userEvent.keyboard(`{Control>}${shortcut}{/Control}`);
+        await vi.waitFor(() =>
+          expect(screen.router!.state.location.pathname).toBe(`/local/${thread.id}`),
+        );
+      }
+
+      const finish = (thread: EnvironmentThreadShell) => ({
+        ...thread,
+        updatedAt: "2026-01-04",
+        latestRun: {
+          runId: RunId.make(`${thread.id}-run`),
+          status: "completed" as const,
+          requestedAt: "2026-01-03",
+          startedAt: "2026-01-03",
+          completedAt: "2026-01-04",
+          assistantMessageId: null,
+        },
+      });
+      showThreads(finish(returningPin), finish(returningActive));
+      await screen.rerender(tree());
+      expect(renderedKeys()).toEqual(originalOrder.map(keyOf));
+      expect(activeFolder()).toBe(originalFolder);
+      expect(screen.getByTestId("sidebar-working-header").query()).toBeNull();
+    },
+  );
 });
 
 // regression: #38623 unsent drafts are listed above threads but mod+1..9 skipped them
@@ -334,7 +481,7 @@ describe("sidebar render isolation", () => {
     const beforeHold = rowRenders();
     await userEvent.keyboard(`{${modifier}>}`);
     await act(() => vi.advanceTimersByTime(THREAD_JUMP_HINT_SHOW_DELAY_MS));
-    expect(jumpLabelsSince(beforeHold), "holding Mod showed no jump hints").toHaveLength(2);
+    expect(jumpLabelsSince(beforeHold), "holding Mod showed no jump hints").toHaveLength(6);
     const beforeRelease = rowRenders();
     await userEvent.keyboard(`{/${modifier}}`);
     expect(rowRenders()).toBeGreaterThan(beforeRelease);

@@ -512,7 +512,7 @@ describe("sidebar drag projection", () => {
     expect(result.get(sidebarMarkerId("settled-placeholder"))).toEqual({ ...stationary, y: -83 });
   });
 
-  it("previews a time-ordered inbox drop below the stationary Working shelf", () => {
+  it("previews Active placement below the stationary Working shelf", () => {
     const items = [
       marker("working-header"),
       thread("w", "working"),
@@ -525,11 +525,10 @@ describe("sidebar drag projection", () => {
       marker("settled-placeholder"),
     ];
     const input = { items, settledOrder: [], settledExpanded: false };
-    expect(preview(input, "p", "a1").get("a2")?.y).toBe(0);
-    const byTime = preview({ ...input, activeOrder: ["a1", "a2", "p"] }, "p", "a1");
-    expect(byTime.get("a2")?.y).toBe(-83);
-    expect(byTime.get(sidebarMarkerId("working-header"))).toEqual(stationary);
-    expect(byTime.get("w")).toEqual(stationary);
+    const result = preview(input, "p", "a1");
+    expect(result.get("a2")?.y).toBe(0);
+    expect(result.get(sidebarMarkerId("working-header"))).toEqual(stationary);
+    expect(result.get("w")).toEqual(stationary);
   });
 
   it("updates the projection when the target or measured geometry changes", () => {

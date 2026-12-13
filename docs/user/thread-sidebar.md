@@ -31,13 +31,13 @@ Threads don't require a project. Pick **No project** (or press `mod+alt+n` on we
 
 ### Working section (beta)
 
-Enabled by default (**Settings → General → Working section**, per device). Unpinned threads that are actively running—or waiting on subagents, watched PRs, or monitors—collapse into a **Working** section below Active, and return to the top of Active when they finish, fail, or need input.
+Enabled by default (**Settings → General → Working section**, per device). On web and desktop, threads that are running or monitoring background work move above Pinned and Active. When a thread finishes or needs your attention, it returns to its usual place in Pinned, Active, or its project folder.
 
-While enabled, Active is sorted by most recent return (manual reordering is paused until you turn it off).
+On mobile, unpinned threads in Working return to the top of Active. Turn off the Working section to manually reorder Active threads on mobile.
 
 ### Group threads by project (beta)
 
-Enable **Settings → Labs → Boring sidebar (group by project)** on web/desktop (per device) to group active threads into collapsible project folders. Pinned threads stay above; Snoozed and Settled stay below. In this mode, the Working section and sidebar drag-reordering are disabled (dragging a thread onto the composer still works).
+Enable **Settings → Labs → Boring sidebar (group by project)** on web and desktop to group active threads into collapsible folders. The sidebar lists Working first, then Pinned, project folders, Snoozed, and Settled. You can drag thread references to the composer in this view. Switch to the flat sidebar to drag threads between sections or reorder them.
 
 ## Settle, snooze, and archive
 

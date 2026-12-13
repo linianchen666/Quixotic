@@ -967,8 +967,8 @@ export function GeneralSettingsPanel() {
           {...setting("working-shelf")}
           description={
             <T>
-              Fold working and monitoring threads into a Working section. They return to the top of
-              the inbox when they need you.
+              Show working and monitoring threads in a Working section at the top. They return to
+              their original position when finished.
             </T>
           }
           resetAction={

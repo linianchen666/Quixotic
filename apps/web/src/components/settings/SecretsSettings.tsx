@@ -1,3 +1,4 @@
+import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import type { EnvironmentId, SecretProviderConfig, SecretProviderId } from "@t3tools/contracts";
 import { PlusIcon } from "lucide-react";
 import { useState } from "react";
@@ -17,6 +18,7 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
+import { SavedSecretsSettingsSection } from "./SavedSecretsSettingsSection";
 import { SecretProviderDialog } from "./SecretProviderDialog";
 import { classifySecretProvider } from "./SecretProviderDialog.logic";
 import { secretProviderUses } from "./SecretsSettings.logic";
@@ -41,32 +43,33 @@ export function SecretsSettingsPanel() {
   const connected = environment?.connection.phase === "connected";
   return (
     <SettingsPageContainer>
-      {connected &&
-      environment.serverConfig !== null &&
-      environment.serverConfig.secretProviderSettings !== true ? (
-        <SettingsSection {...setting("secret-providers")}>
-          <p className="px-4 py-3 text-sm text-muted-foreground">
-            <T>
-              Update Quixotic on <Var>{environment.label}</Var> to manage its secret providers.
-            </T>
-          </p>
-        </SettingsSection>
-      ) : connected ? (
-        <EnvironmentSecretProviders
-          key={environment.environmentId}
-          environment={environment}
-          projectScoped={scope.kind === "project" || scope.kind === "checkout"}
-        />
-      ) : (
-        <SettingsSection {...setting("secret-providers")}>
-          <p className="px-4 py-3 text-sm text-muted-foreground">
-            <T>
-              Connect an environment to manage the secret providers its provider variables read
-              from.
-            </T>
-          </p>
-        </SettingsSection>
-      )}
+      <SavedSecretsSettingsSection />
+      {hasFeatureFlag(environment?.serverConfig, "secretProviders") && environment ? (
+        connected && environment.serverConfig?.secretProviderSettings === true ? (
+          <EnvironmentSecretProviders
+            key={environment.environmentId}
+            environment={environment}
+            projectScoped={scope.kind === "project" || scope.kind === "checkout"}
+          />
+        ) : connected ? (
+          <SettingsSection {...setting("secret-providers")}>
+            <p className="px-4 py-3 text-sm text-muted-foreground">
+              <T>
+                Update Quixotic on <Var>{environment.label}</Var> to manage its secret providers.
+              </T>
+            </p>
+          </SettingsSection>
+        ) : (
+          <SettingsSection {...setting("secret-providers")}>
+            <p className="px-4 py-3 text-sm text-muted-foreground">
+              <T>
+                Connect an environment to manage the secret providers its provider variables read
+                from.
+              </T>
+            </p>
+          </SettingsSection>
+        )
+      ) : null}
     </SettingsPageContainer>
   );
 }

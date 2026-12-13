@@ -168,6 +168,8 @@ import * as EasyTierMesh from "./easytier/EasyTierMesh.ts";
 import * as EasyTierHttp from "./easytier/http.ts";
 import * as GatewayProxy from "./easytier/GatewayProxy.ts";
 import * as Plugins from "./plugins/index.ts";
+import * as SavedSecretHttp from "./secrets/savedSecretHttp.ts";
+import * as SavedSecretVault from "./secrets/SavedSecretVault.ts";
 import * as AuthHttp from "./auth/http.ts";
 import * as ReplayMarkers from "./auth/replayMarkers.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
@@ -877,6 +879,8 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
       Layer.provide(AuthHttp.layer),
+      Layer.provide(SavedSecretHttp.layer.pipe(Layer.provide(SavedSecretVault.layer))),
+      Layer.provide(SavedSecretHttp.layerNoStore),
       Layer.provide(EasyTierHttp.layer),
       Layer.provide(McpOAuthHttp.layer.pipe(Layer.provide(McpOAuth.layer))),
       Layer.provide(PeerClientPairingHttp.layer.pipe(Layer.provide(PeerClientPairing.layerIssuer))),

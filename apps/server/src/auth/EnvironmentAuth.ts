@@ -69,6 +69,10 @@ export const INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT = "administrative-bootstr
 export const CLOUD_CONNECT_SUBJECT = "cloud-connect";
 /** Sessions established automatically between peers on the same EasyTier virtual mesh. */
 const EASYTIER_MESH_SUBJECT_PREFIX = "easytier-mesh";
+
+export const isAutomaticEasyTierSession = (session: Pick<AuthenticatedSession, "subject">) =>
+  session.subject.startsWith(`${EASYTIER_MESH_SUBJECT_PREFIX}:`);
+
 /** Sessions established with the Public Gateway access password. */
 const GATEWAY_PASSWORD_SUBJECT = "gateway-password";
 

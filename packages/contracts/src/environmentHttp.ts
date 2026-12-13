@@ -104,6 +104,15 @@ import {
   RelayLinkProofRequest,
 } from "./relay.ts";
 
+import {
+  AnswerWithSavedSecretInput,
+  SavedSecretId,
+  SavedSecretNotFoundError,
+  SavedSecretSummary,
+  SaveSecretInput,
+  UpdateSavedSecretInput,
+} from "./savedSecrets.ts";
+
 const OptionalBearerHeaders = Schema.Struct({
   authorization: Schema.optionalKey(Schema.String),
   dpop: Schema.optionalKey(Schema.String),
@@ -1145,6 +1154,51 @@ class EnvironmentEasyTierHttpApi extends HttpApiGroup.make("easytier")
     }),
   ) {}
 
+const savedSecretEndpoint = {
+  headers: OptionalBearerHeaders,
+  error: [
+    EnvironmentHttpForbiddenError,
+    EnvironmentScopeRequiredError,
+    EnvironmentHttpBadRequestError,
+    EnvironmentHttpConflictError,
+    EnvironmentHttpInternalServerError,
+    SavedSecretNotFoundError,
+  ],
+};
+const savedSecretParams = { id: SavedSecretId };
+const savedSecretResponse = Schema.Struct({ secret: SavedSecretSummary });
+
+class EnvironmentSavedSecretsHttpApi extends HttpApiGroup.make("savedSecrets")
+  .add(
+    HttpApiEndpoint.get("list", "/api/saved-secrets", {
+      ...savedSecretEndpoint,
+      success: Schema.Struct({ secrets: Schema.Array(SavedSecretSummary) }),
+    }),
+    HttpApiEndpoint.post("save", "/api/saved-secrets", {
+      ...savedSecretEndpoint,
+      payload: SaveSecretInput,
+      success: savedSecretResponse,
+    }),
+    HttpApiEndpoint.patch("update", "/api/saved-secrets/:id", {
+      ...savedSecretEndpoint,
+      params: savedSecretParams,
+      payload: UpdateSavedSecretInput,
+      success: savedSecretResponse,
+    }),
+    HttpApiEndpoint.delete("remove", "/api/saved-secrets/:id", {
+      ...savedSecretEndpoint,
+      params: savedSecretParams,
+      success: Schema.Struct({ deleted: Schema.Literal(true) }),
+    }),
+    HttpApiEndpoint.post("answer", "/api/saved-secrets/:id/answer", {
+      ...savedSecretEndpoint,
+      params: savedSecretParams,
+      payload: AnswerWithSavedSecretInput,
+      success: Schema.Struct({ ok: Schema.Literal(true), secret: SavedSecretSummary }),
+    }),
+  )
+  .middleware(EnvironmentAuthenticatedAuth) {}
+
 export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentMetadataHttpApi)
   .add(EnvironmentAuthHttpApi)
@@ -1156,4 +1210,5 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentVoiceHttpApi)
   .add(EnvironmentConnectHttpApi)
   .add(EnvironmentWebhooksHttpApi)
-  .add(EnvironmentPeerLinkHttpApi) {}
+  .add(EnvironmentPeerLinkHttpApi)
+  .add(EnvironmentSavedSecretsHttpApi) {}

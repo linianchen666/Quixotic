@@ -24,8 +24,8 @@ import {
   resolveWorkingStartedAt,
   searchSidebarThreads,
   shouldRecedeSidebarThread,
-  sortInboxThreadsByReturn,
   resolveSidebarDropTarget,
+  resolveSidebarThreadSection,
   sidebarMarkerId,
   planSidebarThreadDrop,
   resolveSidebarReorderableThreadKeys,
@@ -1127,55 +1127,15 @@ describe("Working shelf (beta)", () => {
     ).toBe(false);
   });
 
-  describe("sortInboxThreadsByReturn", () => {
-    const thread = (
-      id: string,
-      input: { createdAt: string; completedAt?: string | null; unsettledAt?: string },
-    ) => ({
-      id: ThreadId.make(id),
-      environmentId: localEnvironmentId,
-      createdAt: input.createdAt,
-      unsettledAt: input.unsettledAt ?? null,
-      latestRun:
-        input.completedAt === undefined
-          ? null
-          : { ...makeLatestRun({ completedAt: input.completedAt }), requestedAt: input.createdAt },
-    });
-
-    it("puts the thread that finished last on top, whatever its age", () => {
-      const sorted = sortInboxThreadsByReturn([
-        thread("new", { createdAt: "2026-03-09T11:00:00.000Z" }),
-        thread("old-finished-now", {
-          createdAt: "2026-03-01T09:00:00.000Z",
-          completedAt: "2026-03-09T12:00:00.000Z",
-        }),
-        thread("reopened", {
-          createdAt: "2026-03-02T09:00:00.000Z",
-          unsettledAt: "2026-03-09T11:30:00.000Z",
-        }),
-      ]);
-      expect(sorted.map((entry) => entry.id)).toEqual(["old-finished-now", "reopened", "new"]);
-    });
-
-    it("counts a return the server does not stamp, like an approval request", () => {
-      const waiting = thread("asks-approval", {
-        createdAt: "2026-03-09T09:00:00.000Z",
-        completedAt: null,
-      });
-      const finished = thread("finished", {
-        createdAt: "2026-03-09T09:30:00.000Z",
-        completedAt: "2026-03-09T11:00:00.000Z",
-      });
-      expect(sortInboxThreadsByReturn([finished, waiting]).map((entry) => entry.id)).toEqual([
-        "finished",
-        "asks-approval",
-      ]);
-      expect(
-        sortInboxThreadsByReturn([finished, waiting], (entry) =>
-          entry === waiting ? Date.parse("2026-03-09T11:05:00.000Z") : undefined,
-        ).map((entry) => entry.id),
-      ).toEqual(["asks-approval", "finished"]);
-    });
+  it.each([
+    [{ settled: false, snoozed: false, pinned: false }, "active"],
+    [{ settled: false, snoozed: false, pinned: true }, "pinned"],
+    [{ settled: false, snoozed: false, pinned: false, working: true }, "working"],
+    [{ settled: false, snoozed: false, pinned: true, working: true }, "working"],
+    [{ settled: false, snoozed: true, pinned: true, working: true }, "snoozed"],
+    [{ settled: true, snoozed: true, pinned: true, working: true }, "settled"],
+  ] as const)("resolves the section for %o to %s", (thread, expected) => {
+    expect(resolveSidebarThreadSection(thread)).toBe(expected);
   });
 
   describe("dragging", () => {
@@ -1193,6 +1153,8 @@ describe("Working shelf (beta)", () => {
       marker("pinned-divider"),
       row("a1", "active"),
       row("a2", "active"),
+      marker("snoozed-header"),
+      row("z1", "snoozed"),
       marker("settled-header"),
       row("s1", "settled"),
     ];
@@ -1209,6 +1171,12 @@ describe("Working shelf (beta)", () => {
         section: "active",
         pinnedOrder: [],
         activeOrder: ["a1", "a2", "p1"],
+      });
+      expect(resolveSidebarDropTarget(items, "a1", "z1")).toBeNull();
+      expect(resolveSidebarDropTarget(items, "a1", "s1")).toEqual({
+        section: "settled",
+        pinnedOrder: ["p1"],
+        activeOrder: ["a2"],
       });
       expect(resolveSidebarDropVerb("active", "working")).toBeNull();
     });
@@ -1234,7 +1202,6 @@ describe("Working shelf (beta)", () => {
               ["a1", "f"],
               ["a2", "t"],
             ]),
-            activeTimeOrdered: true,
           }),
         ).toEqual({ kind: "none" });
       },
@@ -1535,42 +1502,6 @@ describe("Working shelf (beta)", () => {
 
         expect(result.assignments.map(({ id }) => id)).toEqual([keyOf(online)]);
         expect(result.actualOrder).toEqual(result.targetOrder);
-      });
-    });
-
-    it("only changes lifecycle when the inbox is time-ordered", () => {
-      const base = {
-        pinnedOrder: ["p1"],
-        pinnedKeysById: new Map([["p1", "m"]]),
-        activeOrder: ["a1", "a2"],
-        activeKeysById: new Map([
-          ["a1", "f"],
-          ["a2", "t"],
-        ]),
-        activeTimeOrdered: true,
-      };
-      expect(
-        planSidebarThreadDrop({
-          ...base,
-          activeKey: "a1",
-          activeSection: "active",
-          target: { section: "active", pinnedOrder: ["p1"], activeOrder: ["a2", "a1"] },
-        }),
-      ).toEqual({ kind: "none" });
-      expect(
-        planSidebarThreadDrop({
-          ...base,
-          activeKey: "p1",
-          activeSection: "pinned",
-          target: { section: "active", pinnedOrder: [], activeOrder: ["a1", "p1", "a2"] },
-        }),
-      ).toEqual({
-        kind: "move-active",
-        order: null,
-        assignments: [],
-        unpin: true,
-        unsettle: false,
-        unsnooze: false,
       });
     });
   });

@@ -1,3 +1,4 @@
+import { Link } from "@tanstack/react-router";
 import { pipe } from "effect/Function";
 import {
   secretRequestAnswerInput,
@@ -19,7 +20,10 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  AuthOrchestrationOperateScope,
   AuthProvidersManageScope,
+  SAVED_SECRET_METADATA_MAX_LENGTH,
+  SAVED_SECRET_NAME_MAX_LENGTH,
   type EnvironmentId,
   type OrchestrationV2ProjectedTurnItem,
   type SecretProviderId,
@@ -39,6 +43,7 @@ import {
 import { useId, useRef, useState, type FormEvent } from "react";
 import { flushSync } from "react-dom";
 
+import { mutateSavedSecret, useSavedSecrets } from "../../lib/savedSecretsApi";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -46,6 +51,8 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { SecretSourceSelect } from "../settings/SecretSourceInput";
+import { toastManager } from "../ui/toast";
+import { rankSavedSecretsForRequest } from "./savedSecretMatching";
 import { WorkLogRow } from "./WorkLog";
 
 export function SecretRequestCard(props: {
@@ -67,6 +74,7 @@ export function SecretRequestCard(props: {
       <WorkLogRow
         data-v2-item-type={item.type}
         icon={<Icon className="size-3.5 text-icon-muted" aria-hidden />}
+        wrapLabel
         label={
           <>
             {item.label} · {display.label}
@@ -96,6 +104,7 @@ function PendingSecretRequestForm(props: {
 }) {
   const { item } = props;
   const messages = useMessages();
+  const gt = useGT();
   const formId = useId();
   const errorId = useId();
   const privacyId = useId();
@@ -111,6 +120,18 @@ function PendingSecretRequestForm(props: {
   const sources = multiple ? NO_SOURCES : configuredSources;
   const [sourceId, setSourceId] = useState<SecretProviderId | null>(null);
   const source = sources.find((candidate) => candidate.id === sourceId) ?? null;
+  const canOperate = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
+  const savedSecrets = useSavedSecrets(!multiple && canOperate ? props.environmentId : null);
+  const canUseVault = source === null && savedSecrets.isSuccess;
+  const mutateVault = useAtomCommand(mutateSavedSecret, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const [remember, setRemember] = useState(false);
+  const [alias, setAlias] = useState(() =>
+    item.label.trim().slice(0, SAVED_SECRET_NAME_MAX_LENGTH),
+  );
+  const [authorizingId, setAuthorizingId] = useState<string | null>(null);
   const [values, setValues] = useState<Readonly<Record<string, string>>>({});
   const [reference, setReference] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -120,10 +141,40 @@ function PendingSecretRequestForm(props: {
   const inputs = secretRequestInputs(item, messages);
   const inputId = (index: number) => `${formId}-${index}`;
   const describedBy = error !== null ? `${privacyId} ${errorId}` : privacyId;
+  const duplicateAlias = savedSecrets.data?.secrets.some(
+    ({ name }) => name.toLowerCase() === alias.trim().toLowerCase(),
+  );
+  const validAlias = alias.trim().length > 0 && !duplicateAlias;
   const canSave =
     source === null
       ? secretRequestAnswerInput(item, { type: "save", values }) !== null
       : reference.trim().length > 0;
+
+  const authorize = async (id: string) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setAuthorizingId(id);
+    setSubmitting(true);
+    setError(null);
+    const result = await mutateVault({
+      type: "answer",
+      environmentId: props.environmentId,
+      id,
+      payload: { threadId: item.threadId, turnItemId: item.id },
+    }).finally(() => {
+      inFlight.current = false;
+      setSubmitting(false);
+      setAuthorizingId(null);
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      savedSecrets.refresh();
+      setError(gt("Could not authorize with this saved password."));
+    } else if (result._tag === "Success") {
+      setValues({});
+    }
+  };
+
+  const link = secretRequestLink(item);
 
   const send = async (reply: SecretRequestReply) => {
     const input = secretRequestAnswerInput(item, reply);
@@ -141,6 +192,23 @@ function PendingSecretRequestForm(props: {
     });
     if (result._tag === "Success") {
       setReference("");
+      if (canUseVault && remember && input.answer.type === "save" && "secret" in input.answer) {
+        const saved = await mutateVault({
+          type: "save",
+          environmentId: props.environmentId,
+          payload: {
+            name: alias.trim(),
+            ...(link?.host ? { host: link.host.slice(0, SAVED_SECRET_METADATA_MAX_LENGTH) } : {}),
+            secret: input.answer.secret,
+          },
+        });
+        if (saved._tag === "Failure") {
+          toastManager.add({
+            type: "error",
+            title: gt("Request answered. Could not remember the password on this host."),
+          });
+        }
+      }
       return;
     }
     setValues(typed);
@@ -156,6 +224,7 @@ function PendingSecretRequestForm(props: {
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (source === null) {
+      if (canUseVault && remember && !validAlias) return;
       void send({ type: "save", values });
     } else if (secretRequestReference(source, reference) === undefined) {
       setError(source.invalidReferenceMessage);
@@ -164,7 +233,6 @@ function PendingSecretRequestForm(props: {
     }
   };
 
-  const link = secretRequestLink(item);
   const field = (input: SecretRequestInput, index: number) => (
     <SecretRequestField
       key={input.key}
@@ -180,11 +248,15 @@ function PendingSecretRequestForm(props: {
     />
   );
   const saveButton = (
-    <Button type="submit" disabled={submitting || !canSave}>
+    <Button
+      type="submit"
+      disabled={submitting || !canSave || (canUseVault && remember && !validAlias)}
+    >
       <T>Save securely</T>
     </Button>
   );
 
+  const ranked = rankSavedSecretsForRequest(savedSecrets.data?.secrets ?? [], item, link?.host);
   return (
     <form
       data-v2-item-type={item.type}
@@ -211,7 +283,9 @@ function PendingSecretRequestForm(props: {
           </label>
         )}
         {item.reason.trim() ? (
-          <p className="text-sm wrap-anywhere text-muted-foreground">{item.reason}</p>
+          <p className="text-sm wrap-anywhere whitespace-pre-line text-muted-foreground">
+            {item.reason}
+          </p>
         ) : null}
       </div>
       {link !== null ? (
@@ -230,6 +304,37 @@ function PendingSecretRequestForm(props: {
           {item.url !== undefined ? (
             <p className="font-mono text-xs wrap-anywhere text-muted-foreground">{item.url}</p>
           ) : null}
+        </div>
+      ) : null}
+      {canUseVault && ranked.length > 0 ? (
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span>{gt("Saved on this host")}</span>
+            <Link
+              to="/settings/secrets"
+              search={{ machine: props.environmentId }}
+              className="underline underline-offset-2"
+            >
+              {gt("Manage saved passwords")}
+            </Link>
+          </div>
+          <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
+            {ranked.map(({ id, name }) => (
+              <Button
+                key={id}
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={submitting}
+                aria-busy={authorizingId === id}
+                onClick={() => void authorize(id)}
+              >
+                <span className="min-w-0 truncate">
+                  {authorizingId === id ? gt("Authorizing…") : name}
+                </span>
+              </Button>
+            ))}
+          </div>
         </div>
       ) : null}
       {multiple ? (
@@ -274,6 +379,37 @@ function PendingSecretRequestForm(props: {
           {saveButton}
         </div>
       )}
+      {canUseVault ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={remember}
+              disabled={submitting}
+              onChange={(event) => setRemember(event.currentTarget.checked)}
+            />
+            {gt("Remember on this host")}
+          </label>
+          {remember ? (
+            <div className="max-w-xs min-w-32 flex-1">
+              <Input
+                size="sm"
+                aria-label={gt("Password alias")}
+                value={alias}
+                maxLength={SAVED_SECRET_NAME_MAX_LENGTH}
+                aria-invalid={duplicateAlias || undefined}
+                disabled={submitting}
+                onChange={(event) => setAlias(event.currentTarget.value)}
+              />
+              {duplicateAlias ? (
+                <p className="mt-1 text-xs text-destructive" role="status">
+                  {gt("A saved password already uses this alias.")}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       {error !== null ? (
         <p id={errorId} role="alert" className="text-xs text-destructive">
           {error}
@@ -343,6 +479,8 @@ function SecretRequestField(props: {
         data-1p-ignore
         data-lpignore="true"
         data-bwignore
+        // Edge adds its own reveal button to password inputs; this field has its own toggle.
+        className="[&_input::-ms-reveal]:hidden"
         placeholder={input.placeholder}
         value={props.value}
         disabled={props.disabled}
