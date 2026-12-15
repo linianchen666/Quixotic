@@ -1393,6 +1393,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("public ip gateway password mobile web remote control proxy")],
   },
   {
+    id: "web-mcp-connector",
+    title: msg("Web MCP connector"),
+    to: "/settings/access",
+    searchTerms: [
+      msg("web mcp connector gemini chatgpt remote https secret key l1 l2 l3 workspace"),
+    ],
+  },
+  {
     id: "wsl-backend",
     title: msg("WSL backend"),
     to: "/settings/access",

@@ -22,18 +22,21 @@ import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "eff
 import {
   AuthSessionId,
   DeviceToolError,
+  EnvironmentId,
   OrchestratorMcpFailure,
   PreviewAutomationError,
   ProviderInteractionMode,
   RuntimeMode,
   OrchestrationV2LinkedSender,
   ThreadId,
+  WEB_MCP_CONNECTOR_PATH_PREFIX,
 } from "@t3tools/contracts";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { parseBearerToken } from "../auth/EnvironmentAuth.ts";
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as HtmlRender from "../htmlRender/HtmlRender.ts";
@@ -94,6 +97,9 @@ import {
 import * as WorktreeHandlers from "./toolkits/worktree/handlers.ts";
 import { WorktreeToolkit } from "./toolkits/worktree/tools.ts";
 import * as WorktreeMcpService from "./WorktreeMcpService.ts";
+import * as WorkspaceHandlers from "./toolkits/workspace/handlers.ts";
+import { WorkspaceToolkit } from "./toolkits/workspace/tools.ts";
+import { extractWebMcpPathToken, WebMcpConnectorService } from "./WebMcpConnectorService.ts";
 import * as PullRequestsHandlers from "./toolkits/pullRequests/handlers.ts";
 import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
 import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
@@ -308,6 +314,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
+  const webMcpConnector = yield* Effect.serviceOption(WebMcpConnectorService);
+  const serverEnvironment = yield* Effect.serviceOption(
+    ServerEnvironment.ServerEnvironmentIdentity,
+  );
   // Auth runs once per request, so a response that streams on ends when the outside client's
   // session is revoked or expires. `events/stream` ends itself first with
   // `notifications/events/terminated`, which cutting the body here would lose.
@@ -350,29 +360,72 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
     request: HttpServerRequest.HttpServerRequest,
   ) {
-    const authorization = request.headers.authorization;
-    const token = parseBearerToken(request) ?? "";
-    const invocation =
-      (yield* registry.resolve(token)) ??
-      (Option.isSome(clients) && token.length > 0
-        ? yield* clients.value.authenticate(request)
-        : undefined);
-    if (!invocation) {
-      yield* Effect.logWarning("rejected MCP request with an unusable credential", {
-        reason:
-          authorization === undefined
-            ? "missing_authorization_header"
-            : authorization.split(" ", 1)[0]?.toLowerCase() !== "bearer"
-              ? "unsupported_scheme"
-              : token.length === 0
-                ? "missing_bearer_token"
-                : "unknown_or_expired_token",
-      });
-      return unauthorized({
-        request,
-        presentedToken: token.length > 0,
-        offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
-      });
+    const pathname = request.url.split("?", 1)[0] ?? "";
+    const isWebMcpPath = pathname.startsWith(WEB_MCP_CONNECTOR_PATH_PREFIX);
+    let invocation: McpInvocationContext.McpInvocationScope | undefined;
+
+    if (isWebMcpPath) {
+      const pathToken = extractWebMcpPathToken(request.url);
+      const matched =
+        pathToken !== undefined && Option.isSome(webMcpConnector)
+          ? yield* webMcpConnector.value.authenticatePathToken(pathToken)
+          : undefined;
+      if (matched === undefined) {
+        yield* Effect.logWarning("rejected Web MCP connector request with an unusable path token", {
+          reason: pathToken === undefined ? "missing_path_token" : "invalid_or_disabled_token",
+        });
+        return unauthorized({
+          request,
+          presentedToken: pathToken !== undefined,
+          offerOAuth: false,
+        });
+      }
+      const environmentId = Option.isSome(serverEnvironment)
+        ? yield* serverEnvironment.value.getEnvironmentId.pipe(
+            Effect.orElseSucceed(() => EnvironmentId.make("local")),
+          )
+        : EnvironmentId.make("local");
+      invocation = {
+        environmentId,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: yield* Clock.currentTimeMillis,
+        requestNamespace: "web-mcp-connector",
+        thread: undefined,
+        client: {
+          sessionId: matched.sessionId,
+          label: "Web MCP Connector",
+          access: matched.accessLevel === "l3_write_exec" ? "full-access" : "auto",
+        },
+        webMcp: {
+          accessLevel: matched.accessLevel,
+          allowedProjectIds: matched.allowedProjectIds,
+        },
+      };
+    } else {
+      const authorization = request.headers.authorization;
+      const token = parseBearerToken(request) ?? "";
+      invocation =
+        (yield* registry.resolve(token)) ??
+        (Option.isSome(clients) && token.length > 0
+          ? yield* clients.value.authenticate(request)
+          : undefined);
+      if (!invocation) {
+        yield* Effect.logWarning("rejected MCP request with an unusable credential", {
+          reason:
+            authorization === undefined
+              ? "missing_authorization_header"
+              : authorization.split(" ", 1)[0]?.toLowerCase() !== "bearer"
+                ? "unsupported_scheme"
+                : token.length === 0
+                  ? "missing_bearer_token"
+                  : "unknown_or_expired_token",
+        });
+        return unauthorized({
+          request,
+          presentedToken: token.length > 0,
+          offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
+        });
+      }
     }
     const asked = withModeLimit(withSenderThread(invocation, request), request);
     if (asked === undefined) return invalidModeLimit;
@@ -1370,11 +1423,23 @@ export const layerInProcessMcpServer = McpServer.middleware<{
   { global: true },
 ).pipe(Layer.provideMerge(McpServer.McpServer.layer));
 
+export const layerWorkspaceToolkit = toolkitRegistration(WorkspaceToolkit, WorkspaceHandlers.layer);
+
 export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE, RR>) =>
   McpServer.layerHttp({
     name: "Quixotic",
     version: packageJson.version,
     path: MCP_HTTP_PATH,
+    protocols: mcpProtocols,
+    allowSessionTermination: true,
+    registrations,
+  }).pipe(Layer.provide(layerMcpAuthMiddleware));
+
+export const layerWebMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE, RR>) =>
+  McpServer.layerHttp({
+    name: "Quixotic",
+    version: packageJson.version,
+    path: `${WEB_MCP_CONNECTOR_PATH_PREFIX}:token` as `/${string}`,
     protocols: mcpProtocols,
     allowSessionTermination: true,
     registrations,
@@ -1658,6 +1723,11 @@ export const layerMilestoneEvents = Layer.effectDiscard(
   Layer.provide(layerWebhookTransport),
 );
 
-export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents, PluginMcpBridge.layer),
+export const layer = Layer.mergeAll(
+  layerMcpTransport(
+    Layer.mergeAll(layerTools, layerToolSearch, layerMilestoneEvents, PluginMcpBridge.layer),
+  ),
+  layerWebMcpTransport(
+    Layer.mergeAll(layerTools, layerWorkspaceToolkit, layerMilestoneEvents, PluginMcpBridge.layer),
+  ),
 );

@@ -112,6 +112,7 @@ import {
   SaveSecretInput,
   UpdateSavedSecretInput,
 } from "./savedSecrets.ts";
+import { UpdateWebMcpConnectorInput, WebMcpConnectorState } from "./webMcpConnector.ts";
 
 const OptionalBearerHeaders = Schema.Struct({
   authorization: Schema.optionalKey(Schema.String),
@@ -1199,6 +1200,38 @@ class EnvironmentSavedSecretsHttpApi extends HttpApiGroup.make("savedSecrets")
   )
   .middleware(EnvironmentAuthenticatedAuth) {}
 
+const webMcpConnectorEndpoint = {
+  headers: OptionalBearerHeaders,
+  error: [
+    EnvironmentHttpForbiddenError,
+    EnvironmentScopeRequiredError,
+    EnvironmentHttpBadRequestError,
+    EnvironmentHttpInternalServerError,
+  ],
+};
+
+class EnvironmentWebMcpConnectorHttpApi extends HttpApiGroup.make("webMcpConnector")
+  .add(
+    HttpApiEndpoint.get("get", "/api/web-mcp-connector", {
+      ...webMcpConnectorEndpoint,
+      success: WebMcpConnectorState,
+    }),
+    HttpApiEndpoint.patch("update", "/api/web-mcp-connector", {
+      ...webMcpConnectorEndpoint,
+      payload: UpdateWebMcpConnectorInput,
+      success: WebMcpConnectorState,
+    }),
+    HttpApiEndpoint.post("rotateToken", "/api/web-mcp-connector/rotate-token", {
+      ...webMcpConnectorEndpoint,
+      success: WebMcpConnectorState,
+    }),
+    HttpApiEndpoint.delete("clearAudit", "/api/web-mcp-connector/audit", {
+      ...webMcpConnectorEndpoint,
+      success: Schema.Struct({ cleared: Schema.Literal(true) }),
+    }),
+  )
+  .middleware(EnvironmentAuthenticatedAuth) {}
+
 export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentMetadataHttpApi)
   .add(EnvironmentAuthHttpApi)
@@ -1211,4 +1244,5 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentConnectHttpApi)
   .add(EnvironmentWebhooksHttpApi)
   .add(EnvironmentPeerLinkHttpApi)
-  .add(EnvironmentSavedSecretsHttpApi) {}
+  .add(EnvironmentSavedSecretsHttpApi)
+  .add(EnvironmentWebMcpConnectorHttpApi) {}

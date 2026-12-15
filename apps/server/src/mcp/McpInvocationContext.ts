@@ -5,11 +5,14 @@ import {
   McpCapabilityUnavailableError,
   OrchestratorMcpFailure,
   PreviewAutomationUnavailableError,
+  type ProjectId,
   type ProviderInstanceId,
   type ProviderInteractionMode,
   type OrchestrationV2LinkedSender,
   type RuntimeMode,
+  satisfiesWebMcpAccessLevel,
   type ThreadId,
+  type WebMcpConnectorAccessLevel,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import type * as DateTime from "effect/DateTime";
@@ -171,6 +174,13 @@ export interface McpInvocationScope {
   readonly forge?: boolean;
   /** Set from `t3-tool-exposure` when an ACP client defers optional T3 MCP tools. */
   readonly toolExposure?: McpToolExposureMode | undefined;
+  /** Present when authenticated via the Web MCP Connector (`/mcp/k/:token`). */
+  readonly webMcp?:
+    | {
+        readonly accessLevel: WebMcpConnectorAccessLevel;
+        readonly allowedProjectIds: ReadonlySet<ProjectId>;
+      }
+    | undefined;
 }
 
 /**
@@ -258,6 +268,15 @@ export const hiddenWithoutForge = (): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   return scope?.forge !== false;
+};
+
+/** `McpSchema.EnabledWhen` for Web MCP Connector workspace tools gated by L2/L3 access level. */
+export const onlyForWebMcpLevel = (minLevel: WebMcpConnectorAccessLevel) => (): boolean => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope?.webMcp !== undefined && satisfiesWebMcpAccessLevel(scope.webMcp.accessLevel, minLevel)
+  );
 };
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"

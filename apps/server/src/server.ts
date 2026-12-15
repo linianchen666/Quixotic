@@ -170,6 +170,8 @@ import * as GatewayProxy from "./easytier/GatewayProxy.ts";
 import * as Plugins from "./plugins/index.ts";
 import * as SavedSecretHttp from "./secrets/savedSecretHttp.ts";
 import * as SavedSecretVault from "./secrets/SavedSecretVault.ts";
+import * as WebMcpConnectorHttp from "./mcp/webMcpConnectorHttp.ts";
+import * as WebMcpConnectorService from "./mcp/WebMcpConnectorService.ts";
 import * as AuthHttp from "./auth/http.ts";
 import * as ReplayMarkers from "./auth/replayMarkers.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
@@ -881,6 +883,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(AuthHttp.layer),
       Layer.provide(SavedSecretHttp.layer.pipe(Layer.provide(SavedSecretVault.layer))),
       Layer.provide(SavedSecretHttp.layerNoStore),
+      Layer.provide(WebMcpConnectorHttp.layer),
       Layer.provide(EasyTierHttp.layer),
       Layer.provide(McpOAuthHttp.layer.pipe(Layer.provide(McpOAuth.layer))),
       Layer.provide(PeerClientPairingHttp.layer.pipe(Layer.provide(PeerClientPairing.layerIssuer))),
@@ -952,6 +955,7 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
   Layer.provide(layerServerSettings),
+  Layer.provide(WebMcpConnectorService.layer),
   Layer.provide(PreviewAutomationBroker.layer),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
   Layer.provide(ProviderMaintenanceRunner.layer),

@@ -122,6 +122,7 @@ import {
   PairingClientsList,
 } from "./AuthorizedClientsSettings";
 import { EasyTierSettingsSection } from "./EasyTierSettingsSection";
+import { WebMcpConnectorSettings } from "./WebMcpConnectorSettings";
 import { ITEM_ROW_CLASSNAME } from "./itemRows";
 import { SavedBackendListRow } from "./SavedEnvironmentRows";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
@@ -1277,6 +1278,8 @@ function ConnectionsSettingsContent({
                 }
               : {})}
           />
+
+          <WebMcpConnectorSettings environmentId={accessEnvironmentId} />
 
           <AlertDialog
             open={pendingDesktopServerExposureMode !== null && canManageLocalBackend}

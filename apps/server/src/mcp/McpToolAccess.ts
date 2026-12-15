@@ -5,7 +5,9 @@ import {
   OrchestratorMcpFailure,
   type ProviderInteractionMode,
   type RuntimeMode,
+  satisfiesWebMcpAccessLevel,
   type ThreadId,
+  type WebMcpConnectorAccessLevel,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -491,6 +493,39 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
   }
   return handlers as Toolkit.HandlersFrom<Tools>;
 });
+
+/**
+ * Declares a Web MCP Connector workspace tool gated by the caller's configured L1-L3 access level.
+ * Never exposed to or callable by internal agent threads or regular OAuth clients.
+ */
+export const webMcpWorkspace = <P, A, E, R>(
+  minLevel: WebMcpConnectorAccessLevel,
+  handle: (
+    params: P,
+    webMcp: NonNullable<McpInvocationContext.McpInvocationScope["webMcp"]>,
+  ) => Effect.Effect<A, E, R>,
+) => {
+  const check = Effect.gen(function* () {
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    if (scope.webMcp === undefined) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "This tool is only available through the Web MCP Connector.",
+      });
+    }
+    if (!satisfiesWebMcpAccessLevel(scope.webMcp.accessLevel, minLevel)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Web MCP Connector access level '${minLevel}' is required for this tool (current: '${scope.webMcp.accessLevel}').`,
+      });
+    }
+    return scope.webMcp;
+  });
+  return declare(
+    (params: P) => Effect.flatMap(check, (webMcp) => handle(params, webMcp)),
+    () => Effect.void,
+  );
+};
 
 export const toLayer = <Tools extends Record<string, Tool.Any>, EX = never, RX = never>(
   toolkit: Toolkit.Toolkit<Tools>,
