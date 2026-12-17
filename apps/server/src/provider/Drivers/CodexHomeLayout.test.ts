@@ -3,9 +3,11 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
 import { CodexSettings } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   CodexShadowHomeEntryConflictError,
   CodexShadowHomePathConflictError,
@@ -37,6 +39,31 @@ const writeTextFile = Effect.fn("CodexHomeLayout.test.writeTextFile")(function* 
   yield* fileSystem.makeDirectory(path.dirname(filePath), { recursive: true });
   yield* fileSystem.writeFileString(filePath, contents);
 });
+
+// Windows without Developer Mode: every symlink fails with EPERM, as Effect reports it there.
+const onWindowsWithoutSymlinks = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const refusingFileSystem = FileSystem.FileSystem.of({
+      ...fileSystem,
+      symlink: (_target, link) =>
+        Effect.fail(
+          PlatformError.systemError({
+            _tag: "Unknown",
+            module: "FileSystem",
+            method: "symlink",
+            pathOrDescriptor: link,
+            cause: Object.assign(new Error("EPERM: operation not permitted, symlink"), {
+              code: "EPERM",
+            }),
+          }),
+        ),
+    });
+    return yield* effect.pipe(
+      Effect.provideService(FileSystem.FileSystem, refusingFileSystem),
+      Effect.provideService(HostProcess.Platform, "win32"),
+    );
+  });
 
 it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
   describe("resolveCodexHomeLayout", () => {
@@ -162,6 +189,61 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
           expect(authLinkResult._tag).toBe("Failure");
           expect(authContents).toContain("shadow");
           expect(authLockLinkResult._tag).toBe("Failure");
+        }),
+    );
+
+    it.effect.skipIf(!symlinksSupported)(
+      "keeps originator-partitioned models cache files private to each home",
+      () =>
+        Effect.gen(function* () {
+          const fileSystem = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const sharedHome = yield* makeTempDir("t3code-codex-shared-");
+          const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
+          const shadowHome = path.join(shadowRoot, "shadow");
+          const sharedDesktopCache = path.join(sharedHome, "models_cache.codex_work_desktop.json");
+          const shadowDesktopCache = path.join(shadowHome, "models_cache.codex_work_desktop.json");
+          const sharedWorkCache = path.join(sharedHome, "models_cache.codex_work_cca.json");
+          const shadowWorkCache = path.join(shadowHome, "models_cache.codex_work_cca.json");
+          const sharedOrbitCache = path.join(sharedHome, "models_cache.orbit_cca_desktop.json");
+          const shadowOrbitCache = path.join(shadowHome, "models_cache.orbit_cca_desktop.json");
+
+          yield* writeTextFile(path.join(sharedHome, "config.toml"), 'model = "gpt-5-codex"\n');
+          yield* writeTextFile(sharedDesktopCache, '{"owner":"shared-desktop"}\n');
+          yield* writeTextFile(shadowDesktopCache, '{"owner":"shadow-desktop"}\n');
+          yield* writeTextFile(sharedWorkCache, '{"owner":"shared-work"}\n');
+          yield* writeTextFile(sharedOrbitCache, '{"owner":"shared-orbit"}\n');
+          yield* fileSystem.symlink(sharedWorkCache, shadowWorkCache);
+
+          const layout = yield* resolveCodexHomeLayout(
+            decodeCodexSettings({
+              homePath: sharedHome,
+              shadowHomePath: shadowHome,
+            }),
+          );
+
+          yield* materializeCodexShadowHome(layout);
+          yield* materializeCodexShadowHome(layout);
+
+          const desktopCacheLinkResult = yield* fileSystem
+            .readLink(shadowDesktopCache)
+            .pipe(Effect.result);
+
+          expect(yield* fileSystem.readFileString(sharedDesktopCache)).toBe(
+            '{"owner":"shared-desktop"}\n',
+          );
+          expect(yield* fileSystem.readFileString(shadowDesktopCache)).toBe(
+            '{"owner":"shadow-desktop"}\n',
+          );
+          expect(desktopCacheLinkResult._tag).toBe("Failure");
+          expect(yield* fileSystem.exists(shadowWorkCache)).toBe(false);
+          expect(yield* fileSystem.readFileString(sharedWorkCache)).toBe(
+            '{"owner":"shared-work"}\n',
+          );
+          expect(yield* fileSystem.exists(shadowOrbitCache)).toBe(false);
+          expect(yield* fileSystem.readLink(path.join(shadowHome, "config.toml"))).toBe(
+            path.join(sharedHome, "config.toml"),
+          );
         }),
     );
 
@@ -348,7 +430,10 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
             }),
           );
 
-          const error = yield* materializeCodexShadowHome(layout).pipe(Effect.flip);
+          const error = yield* materializeCodexShadowHome(layout).pipe(
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.flip,
+          );
 
           expect(error).toBeInstanceOf(CodexShadowHomeEntryConflictError);
           expect(error).toMatchObject({
@@ -362,6 +447,64 @@ it.layer(NodeServices.layer)("CodexHomeLayout", (it) => {
             `Cannot create Codex shadow home entry 'config.toml' because '${path.join(shadowHome, "config.toml")}' already exists and is not a symlink.`,
           );
         }),
+    );
+
+    it.effect("links shared directories as junctions when Windows refuses symlinks", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sharedHome = yield* makeTempDir("t3code-codex-shared-");
+        const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
+        const shadowHome = path.join(shadowRoot, "shadow");
+        yield* fileSystem.makeDirectory(path.join(sharedHome, "sessions"));
+
+        const layout = yield* resolveCodexHomeLayout(
+          decodeCodexSettings({
+            homePath: sharedHome,
+            shadowHomePath: shadowHome,
+          }),
+        );
+
+        yield* onWindowsWithoutSymlinks(materializeCodexShadowHome(layout));
+        // A second pass finds the junctions already in place.
+        yield* onWindowsWithoutSymlinks(materializeCodexShadowHome(layout));
+        yield* writeTextFile(path.join(shadowHome, "sessions", "rollout.jsonl"), "{}\n");
+
+        expect(yield* fileSystem.readLink(path.join(shadowHome, "sessions"))).toBe(
+          path.join(sharedHome, "sessions"),
+        );
+        expect(yield* fileSystem.exists(path.join(sharedHome, "sessions", "rollout.jsonl"))).toBe(
+          true,
+        );
+      }),
+    );
+
+    it.effect("keeps shared files local when Windows refuses symlinks", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sharedHome = yield* makeTempDir("t3code-codex-shared-");
+        const shadowRoot = yield* makeTempDir("t3code-codex-shadow-root-");
+        const shadowHome = path.join(shadowRoot, "shadow");
+        yield* writeTextFile(path.join(sharedHome, "config.toml"), 'model = "gpt-5-codex"\n');
+        yield* writeTextFile(path.join(sharedHome, "installation_id"), "shared\n");
+        // Codex created its own copy after an earlier pass could not link the shared one.
+        yield* writeTextFile(path.join(shadowHome, "installation_id"), "shadow\n");
+
+        const layout = yield* resolveCodexHomeLayout(
+          decodeCodexSettings({
+            homePath: sharedHome,
+            shadowHomePath: shadowHome,
+          }),
+        );
+
+        yield* onWindowsWithoutSymlinks(materializeCodexShadowHome(layout));
+
+        expect(yield* fileSystem.exists(path.join(shadowHome, "config.toml"))).toBe(false);
+        expect(yield* fileSystem.readFileString(path.join(shadowHome, "installation_id"))).toBe(
+          "shadow\n",
+        );
+      }),
     );
   });
 });
