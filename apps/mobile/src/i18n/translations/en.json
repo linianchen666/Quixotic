@@ -1563,6 +1563,23 @@
   "587c7245ff60b79f": "Set up {provider} on web or desktop, or choose another model.",
   "6d84c8851d691303": "The server did not return a PDF. Check the connection and try again.",
   "20283eb1dd6119f9": "{count, plural, one {{count} attachment} other {{count} attachments}}",
+  "d0aa35fcb77e0ab6": "Limit reached · {reset}",
+  "4d9f05fa09cf6ec2": "Limit reached",
+  "ad41aae9a3546c81": "{label} {percent}% left",
+  "d37780c6f713e85c": "Pay-as-you-go",
+  "e41691cd60a83389": "Managed externally",
+  "0b34302a849b49cc": "Switching from {from} to {to} keeps {model} and hands off conversation context across accounts on your next message.",
+  "f7950119fdecd5d5": "Your next message will use {to} with {model}.",
+  "266511304d4cc2b4": "New messages in this draft will use {to} with {model}.",
+  "232dc470b19491af": "Running and queued work will continue without interruption. Nothing will be resent automatically.",
+  "9443aa6430dc3834": "Nothing will be resent automatically. Send your next message when ready.",
+  "823b069c9a1d882d": "Quota warning: {account} is currently at its usage limit ({summary}).",
+  "dee5d5a7de5aeb89": "Available quota on {account}: {summary}.",
+  "9d764d9bd7b67324": "Billing risk: {account} uses pay-as-you-go billing ({plan}) and may incur per-use API or cloud charges.",
+  "e441a578c4c700bd": "Billing risk: {account} uses pay-as-you-go billing and may incur per-use API or cloud charges.",
+  "57f63eb0fadee7c8": "Billing notice: verify the plan for {account} before sending, as API keys or pay-as-you-go accounts incur per-use charges.",
+  "d64438fecb93252a": "Switch to {account}?",
+  "f259ab548c2cdc47": "Switch account",
   "6ab96e26bda35288": "Thinking",
   "6f8651e48261911a": "Thought",
   "ef3f8bb65b1407f0": "{path} +{count} more",
@@ -3552,6 +3569,8 @@
   "4614a422f1430cd7": "Name",
   "89c5ab924f851b78": "Remove checkout",
   "c165e95dd1b35bfd": "This session can view {environment}''s providers but can't change their settings.",
+  "84278270051c3852": "To add another {codex} or {antigravity} account, configure it in desktop or web Settings on {environment}. Credentials stay on the host.",
+  "8084776e6fa434ad": "To add another {provider} account, configure it in desktop or web Settings on {environment}. Credentials stay on the host.",
   "d94f2f73976440c1": "Could not update provider sign-in.",
   "2e5faa8c1b194a16": "Discovering sign-in methods…",
   "300d4800cd6292f9": "No in-app sign-in advertised. Follow the provider's docs to finish setup.",
@@ -3574,6 +3593,8 @@
   "e5d0bd149a8fa046": "Final localhost URL",
   "cf215059a6af6964": "Open sign-in page",
   "b46719458afa1eee": "Could not open the sign-in page.",
+  "694dd3518c0213f5": "Pay-as-you-go billing · no subscription quota windows",
+  "a9907f917aa0eede": "Usage limits are managed externally.",
   "d756e57baebe52af": "Hides the account email",
   "acab38d4d065c020": "Reveals the account email",
   "16bc6f6dc21e6167": "Select a connected environment.",
@@ -3588,6 +3609,15 @@
     },
     " on the sign-in page."
   ],
+  "412e3b93454812aa": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "% left"
+  ],
+  "6df4c22a9ae17336": "Manage usage",
   "ca25ea921af556a1": "Unavailable on this platform",
   "858561b97fdd72f2": "Search settings",
   "79e4d73c1bc8cf45": "Checking",
@@ -4146,7 +4176,6 @@
   "953380411ccc070e": "Eligible usage uses your ChatGPT plan. Credit settings and limits are managed in ChatGPT.",
   "3dbc42464b2bfb20": "Fast and Ultrafast are unavailable with this ChatGPT connection. Use an existing Codex CLI login for speed options your account supports.",
   "5c0eb4217bb673bd": "Using ChatGPT plan",
-  "6df4c22a9ae17336": "Manage usage",
   "8d9617edf6eee5b9": "Failed to submit approval decision.",
   "97d6946415db6c16": [
     "Approval from ",
@@ -4586,6 +4615,7 @@
   "548123cb74c4abcf": "Usage limits unavailable",
   "b0eadfef07c14ecb": "This provider does not currently report limits.",
   "da39f97188187260": "Attaching pasted text",
+  "b8c3485f0b81e32e": "Switch {provider} account",
   "ec69e0a9202da9d3": "Next send keeps all {tokens} tokens of history",
   "e5911cda35b05b57": "Next send compacts {tokens} tokens of history first",
   "ad83e67ab7244b26": "Compacts first",
@@ -4779,6 +4809,8 @@
   "cbc2606e931511dd": "{provider}, {count, plural, one {{count} model} other {{count} models}}",
   "15033b76c4b20e76": "Model unavailable",
   "ed063bb30064ac7e": "Set up this provider on web or desktop, or select another model.",
+  "6c5ebdded75abc70": "Current",
+  "3a3d75dd403c179d": "Switch to {account}",
   "440285ac659c7832": "Runtime",
   "a83559c38e1cd470": "Catalog",
   "16839051320ad525": "Manage hidden models",
@@ -4827,6 +4859,8 @@
   "80f1a012bba078e1": "Usage limit reached. Reset {date}.",
   "e4fa62fc48f25391": "Usage limit reached. Resets {date}.",
   "2e3243344196188b": "Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.",
+  "879a2d2ebfa56e94": "Next message will switch to {account}. Send a message when ready.",
+  "d55c0f672b8e61c2": "Hide accounts",
   "0233fffeb2b0c531": "Cancel auto-resume",
   "df86826bcb3eb1c3": "Resume now",
   "f89ef34bbf5911ee": "Resume at reset",
@@ -5114,14 +5148,6 @@
     " could not refresh limits. Showing the last known values."
   ],
   "726ece0c7139ce8a": "This account is no longer reporting limits on the selected environments.",
-  "412e3b93454812aa": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    "% left"
-  ],
   "82d204e1a9e7da17": [
     "Resets",
     " ",

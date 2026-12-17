@@ -47,4 +47,36 @@ describe("resolveComposerControlsOwnership", () => {
     });
     expect(result.accessDisplay).toBe("icon");
   });
+
+  it("overflows permissions before the account switcher on narrow widths, then moves account into overflow", () => {
+    const modeOnlyHidden = resolveComposerControlsOwnership({
+      ...base,
+      matchesDefault: false,
+      showAccount: true,
+      measuredHiddenBlockCount: 1,
+    });
+    expect(modeOnlyHidden.hiddenBlockIds).toEqual(["mode"]);
+    expect(modeOnlyHidden.overflowShowsPermissions).toBe(true);
+    expect(modeOnlyHidden.overflowShowsAccount).toBe(false);
+
+    const bothHidden = resolveComposerControlsOwnership({
+      ...base,
+      matchesDefault: false,
+      showAccount: true,
+      measuredHiddenBlockCount: 2,
+    });
+    expect(bothHidden.hiddenBlockIds).toEqual(["account", "mode"]);
+    expect(bothHidden.overflowShowsPermissions).toBe(true);
+    expect(bothHidden.overflowShowsAccount).toBe(true);
+
+    const accountOnlyHidden = resolveComposerControlsOwnership({
+      ...base,
+      matchesDefault: true,
+      showAccount: true,
+      measuredHiddenBlockCount: 1,
+    });
+    expect(accountOnlyHidden.hiddenBlockIds).toEqual(["account"]);
+    expect(accountOnlyHidden.overflowShowsAccount).toBe(true);
+    expect(accountOnlyHidden.overflowShowsPermissions).toBe(false);
+  });
 });

@@ -4,7 +4,7 @@ import { useMessages } from "gt-react";
 import type { Dispatch } from "react";
 import type { ComposerThreadTarget, DraftSessionState } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
+import { useApplyThreadModelPick, useSwitchThreadAccount } from "./useApplyThreadModelPick";
 import {
   type EnvironmentId,
   type ModelSelection,
@@ -58,6 +58,7 @@ interface ComposerSelectionInput {
   readonly setPendingServerThreadStartFromOriginByThreadId: Dispatch<
     SetStateAction<Record<string, boolean>>
   >;
+  readonly accountSwitchBlockReason?: string | null;
   readonly scheduleComposerFocus: () => void;
 }
 
@@ -83,6 +84,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     canOverrideServerThreadEnvMode,
     setPendingServerThreadEnvModeEntry,
     setPendingServerThreadStartFromOriginByThreadId,
+    accountSwitchBlockReason = null,
     scheduleComposerFocus,
   } = input;
   const messages = useMessages();
@@ -94,6 +96,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
   const setComposerDraftRuntimeMode = useComposerDraftStore((store) => store.setRuntimeMode);
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const applyThreadModelPick = useApplyThreadModelPick();
+  const switchThreadAccount = useSwitchThreadAccount();
 
   const handleRuntimeModeChange = (mode: RuntimeMode) => {
     if (mode === runtimeMode) return;
@@ -240,6 +243,68 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     if (options?.focusComposer !== false) scheduleComposerFocus();
   };
   const onProviderModelSelectStable = useStableCallback(onProviderModelSelect);
+
+  const onAccountSwitch = async (nextModelSelection: ModelSelection): Promise<boolean> => {
+    if (!activeThread || accountSwitchBlockReason !== null) return false;
+    cancelHeldComposerSend(composerTargetKey(composerDraftTarget));
+    const entry = providerStatuses.find(
+      (snapshot) => snapshot.instanceId === nextModelSelection.instanceId,
+    );
+    const resolvedDriverKind = entry?.driver ?? null;
+    if (
+      !supportsProviderSwitchingViaHandoff &&
+      lockedProvider !== null &&
+      resolvedDriverKind !== null &&
+      resolvedDriverKind !== lockedProvider
+    ) {
+      return false;
+    }
+    if (
+      !supportsProviderSwitchingViaHandoff &&
+      lockedProvider !== null &&
+      activeRuntime?.providerInstanceId
+    ) {
+      const currentEntry = providerStatuses.find(
+        (snapshot) => snapshot.instanceId === activeRuntime.providerInstanceId,
+      );
+      if (
+        currentEntry?.continuation?.groupKey &&
+        entry?.continuation?.groupKey &&
+        currentEntry.continuation.groupKey !== entry.continuation.groupKey
+      ) {
+        return false;
+      }
+    }
+    const modelChangeBlockReason = getStartedThreadModelChangeBlockReason({
+      hasStartedSession: activeRuntime !== null,
+      supportsProviderSwitchingViaHandoff,
+      currentModelSelection: activeThread.modelSelection,
+      currentProviderInstanceId: activeRuntime?.providerInstanceId ?? null,
+      nextModelSelection,
+    });
+    if (modelChangeBlockReason) {
+      toastManager.add({
+        type: "warning",
+        title: modelChangeBlockReason.title,
+        description: modelChangeBlockReason.description,
+      });
+      return false;
+    }
+    if (isLocalDraftThread) {
+      setComposerDraftModelSelection(composerDraftTarget, nextModelSelection, {
+        explicit: true,
+        replaceOptions: true,
+      });
+      scheduleComposerFocus();
+      return true;
+    }
+    const switched = await switchThreadAccount(composerDraftTarget, nextModelSelection);
+    if (switched) {
+      scheduleComposerFocus();
+    }
+    return switched;
+  };
+  const onAccountSwitchStable = useStableCallback(onAccountSwitch);
   const onEnvModeChange = (mode: DraftThreadEnvMode) => {
     if (multipleModelSelections !== null) return;
     cancelHeldComposerSend(composerTargetKey(composerDraftTarget));
@@ -286,6 +351,7 @@ export function useComposerSelection(input: ComposerSelectionInput) {
   return {
     getModelDisabledReason,
     handleRuntimeModeChangeStable,
+    onAccountSwitchStable,
     onEnvModeChangeStable,
     onProviderModelSelectStable,
     onStartFromOriginChange,

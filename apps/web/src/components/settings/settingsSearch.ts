@@ -1073,6 +1073,17 @@ export const SETTINGS_SEARCH_ITEMS = [
     targetId: "snap-shot-enabled",
   },
   {
+    id: "provider-accounts",
+    title: msg("Codex & Antigravity accounts"),
+    to: "/settings/providers",
+    searchTerms: [
+      msg(
+        "codex antigravity chatgpt google vertex agent platform subscription billing usage limits remaining reset login sign in re-authenticate rename remove default account model",
+      ),
+    ],
+    providerSettingsOnly: true,
+  },
+  {
     id: "providers",
     title: msg("Providers"),
     to: "/settings/providers",

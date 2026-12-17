@@ -56,6 +56,8 @@ function setup() {
 
 const environmentId = EnvironmentId.make("environment-local");
 const cursor = ProviderInstanceId.make("cursor");
+const codexPersonal = ProviderInstanceId.make("codex");
+const codexWork = ProviderInstanceId.make("codex-work");
 const stored = createModelSelection(cursor, "claude-opus-5-5", [{ id: "effort", value: "medium" }]);
 
 const providers: ReadonlyArray<ServerProvider> = [
@@ -69,6 +71,34 @@ const providers: ReadonlyArray<ServerProvider> = [
     auth: { status: "authenticated" },
     checkedAt: "2026-01-01T00:00:00.000Z",
     models: [{ slug: "auto-smart", name: "Auto", isCustom: false, capabilities: {} }],
+    slashCommands: [],
+    skills: [],
+  },
+  {
+    instanceId: codexPersonal,
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Codex Personal",
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: {} }],
+    slashCommands: [],
+    skills: [],
+  },
+  {
+    instanceId: codexWork,
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Codex Work",
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: {} }],
     slashCommands: [],
     skills: [],
   },
@@ -227,5 +257,124 @@ it("keeps a queued edit's model pick in its own draft", async () => {
     "auto-smart",
   );
   expect(store.getComposerDraft(threadRef)).toBeNull();
+  expect(setModelSelection).not.toHaveBeenCalled();
+});
+
+function AccountSwitchHarness(props: {
+  thread: EnvironmentThreadShell;
+  runtime: Parameters<typeof useComposerSelection>[0]["activeRuntime"];
+  targetSelection: ReturnType<typeof createModelSelection>;
+  supportsHandoff?: boolean;
+  accountSwitchBlockReason?: string | null;
+}) {
+  const { onAccountSwitchStable } = useComposerSelection({
+    environmentId,
+    composerDraftTarget: scopeThreadRef(environmentId, props.thread.id),
+    draftThread: null,
+    activeThread: props.thread,
+    activeRuntime: props.runtime,
+    activeProjectSettings: { settings: { newWorktreesStartFromOrigin: false } },
+    settings: DEFAULT_UNIFIED_SETTINGS,
+    providerStatuses: providers,
+    lockedProvider: null,
+    supportsProviderSwitchingViaHandoff: props.supportsHandoff ?? true,
+    multipleModelSelections: null,
+    runtimeMode: "full-access",
+    isLocalDraftThread: false,
+    canOverrideServerThreadEnvMode: false,
+    setPendingServerThreadEnvModeEntry: () => {},
+    setPendingServerThreadStartFromOriginByThreadId: () => {},
+    accountSwitchBlockReason: props.accountSwitchBlockReason ?? null,
+    scheduleComposerFocus: () => {},
+  });
+  return (
+    <button type="button" onClick={() => void onAccountSwitchStable(props.targetSelection)}>
+      Confirm account switch
+    </button>
+  );
+}
+
+it("persists a confirmed account switch via setModelSelection without changing sticky global defaults", async () => {
+  const { setModelSelection } = setup();
+  setModelSelection.mockResolvedValue(AsyncResult.success(undefined));
+  const initialSelection = createModelSelection(codexPersonal, "gpt-5.4", [
+    { id: "effort", value: "high" },
+  ]);
+  const targetSelection = createModelSelection(codexWork, "gpt-5.4", [
+    { id: "effort", value: "high" },
+  ]);
+  const thread = {
+    environmentId,
+    id: ThreadId.make("thread-account-switch"),
+    modelSelection: initialSelection,
+  } as EnvironmentThreadShell;
+  appAtomRegistry.set(shellAtom(thread.id), thread);
+  const stickyBefore = {
+    activeProvider: useComposerDraftStore.getState().stickyActiveProvider,
+    byProvider: { ...useComposerDraftStore.getState().stickyModelSelectionByProvider },
+  };
+  await using _screen = await render(
+    <AppAtomRegistryProvider>
+      <AccountSwitchHarness thread={thread} runtime={null} targetSelection={targetSelection} />
+    </AppAtomRegistryProvider>,
+  );
+  await page.getByRole("button", { name: "Confirm account switch" }).click();
+
+  await vi.waitFor(() =>
+    expect(setModelSelection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        environmentId,
+        input: {
+          threadId: thread.id,
+          modelSelection: targetSelection,
+        },
+      }),
+    ),
+  );
+  // Global sticky model selection must stay untouched for other threads.
+  expect(useComposerDraftStore.getState().stickyActiveProvider).toBe(stickyBefore.activeProvider);
+  expect(useComposerDraftStore.getState().stickyModelSelectionByProvider).toEqual(
+    stickyBefore.byProvider,
+  );
+});
+
+it("rolls back the draft pick when persisting an account switch fails and skips when blocked", async () => {
+  const { setModelSelection } = setup();
+  setModelSelection.mockResolvedValue(AsyncResult.failure(Cause.fail(new Error("busy"))));
+  const initialSelection = createModelSelection(codexPersonal, "gpt-5.4");
+  const targetSelection = createModelSelection(codexWork, "gpt-5.4");
+  const thread = {
+    environmentId,
+    id: ThreadId.make("thread-account-rollback"),
+    modelSelection: initialSelection,
+  } as EnvironmentThreadShell;
+  const threadRef = scopeThreadRef(environmentId, thread.id);
+  appAtomRegistry.set(shellAtom(thread.id), thread);
+
+  await using screen = await render(
+    <AppAtomRegistryProvider>
+      <AccountSwitchHarness thread={thread} runtime={null} targetSelection={targetSelection} />
+    </AppAtomRegistryProvider>,
+  );
+  await page.getByRole("button", { name: "Confirm account switch" }).click();
+
+  await vi.waitFor(() => expect(setModelSelection).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() =>
+    expect(useComposerDraftStore.getState().getComposerDraft(threadRef)).toBeNull(),
+  );
+
+  // Blocked while a run or queued work is active: does not call setModelSelection.
+  setModelSelection.mockClear();
+  await screen.rerender(
+    <AppAtomRegistryProvider>
+      <AccountSwitchHarness
+        thread={thread}
+        runtime={null}
+        targetSelection={targetSelection}
+        accountSwitchBlockReason="Wait for queued messages to finish before switching accounts."
+      />
+    </AppAtomRegistryProvider>,
+  );
+  await page.getByRole("button", { name: "Confirm account switch" }).click();
   expect(setModelSelection).not.toHaveBeenCalled();
 });

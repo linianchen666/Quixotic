@@ -217,7 +217,6 @@ function RootRouteBranch() {
 
   return (
     <>
-      <ChatGptWelcomeCoordinator />
       {isWelcome ? (
         <>
           {appHosts}
@@ -235,6 +234,7 @@ function RootRouteBranch() {
           {appShell}
         </FirstRunGate>
       )}
+      <ChatGptWelcomeCoordinator />
       <RelayClientInstallDialog />
       {/* Above both shells and the router, so drafts survive navigation, including to /welcome. */}
       <ThemeEditorHost />

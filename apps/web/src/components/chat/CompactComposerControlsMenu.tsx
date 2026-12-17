@@ -1,8 +1,10 @@
-import type { RuntimeMode } from "@t3tools/contracts";
+import type { ProviderInstanceId, RuntimeMode } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { memo, useRef } from "react";
 import { EllipsisIcon } from "lucide-react";
-import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Menu, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import type { AccountSwitcherState } from "./accountSwitcher.logic";
+import { ComposerAccountList } from "./ComposerAccountSwitcher";
 import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
 import { useComposerMenuState } from "./useComposerMenuState";
@@ -12,6 +14,10 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   showPermissions: boolean;
+  showAccount?: boolean;
+  accountSwitcherState?: AccountSwitcherState | undefined;
+  onRequestAccountSwitch?: ((instanceId: ProviderInstanceId) => void) | undefined;
+  onOpenModelPicker?: (() => void) | undefined;
   size?: "sm" | "xs";
   /** Close the portaled popup when its trigger hides. */
   hidden?: boolean;
@@ -22,6 +28,11 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
   const size = props.size ?? "sm";
   const [open, setOpen] = useComposerMenuState(props.hidden);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const showAccountSection =
+    props.showAccount === true &&
+    props.accountSwitcherState?.visible === true &&
+    props.onRequestAccountSwitch !== undefined &&
+    props.onOpenModelPicker !== undefined;
 
   return (
     <Menu
@@ -43,6 +54,20 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
         <ComposerControlIcon icon={EllipsisIcon} size={size} />
       </MenuTrigger>
       <MenuPopup align="start" {...composerFloatingLayerProps}>
+        {showAccountSection &&
+        props.accountSwitcherState &&
+        props.onRequestAccountSwitch &&
+        props.onOpenModelPicker ? (
+          <div className="px-1.5 py-1">
+            <ComposerAccountList
+              state={props.accountSwitcherState}
+              onRequestSwitch={props.onRequestAccountSwitch}
+              onOpenModelPicker={props.onOpenModelPicker}
+              onCloseMenu={() => setOpen(false)}
+            />
+          </div>
+        ) : null}
+        {showAccountSection && props.showPermissions ? <MenuSeparator /> : null}
         {props.showPermissions ? (
           <ComposerPermissionsSection
             runtimeMode={props.runtimeMode}

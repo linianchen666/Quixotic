@@ -1,5 +1,14 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId } from "@t3tools/contracts";
+import {
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type EnvironmentId,
+  type ModelCapabilities,
+  type ModelSelection,
+  type ServerConfig,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
@@ -8,9 +17,13 @@ import * as Clipboard from "expo-clipboard";
 import type { ReactNode } from "react";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import type { ConfirmDialogRequest } from "../../components/ui/Dialog.types";
 
 type ButtonProps = { label: string; disabled?: boolean; onPress: () => void };
+
+const mockConfirm = vi.fn<(request: ConfirmDialogRequest) => void>();
+const mockUpdateMetadata = vi.fn();
 
 vi.mock("react-native", () => ({
   Linking: { openURL: vi.fn() },
@@ -33,8 +46,12 @@ vi.mock("../../components/ui/Button", () => ({
     </button>
   ),
 }));
+vi.mock("../../components/ui/Dialog", () => ({
+  alert: vi.fn(),
+  confirm: (request: ConfirmDialogRequest) => mockConfirm(request),
+}));
 vi.mock("../../state/threads", () => ({ threadEnvironment: { updateMetadata: {} } }));
-vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
+vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mockUpdateMetadata }));
 
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
 
@@ -55,7 +72,62 @@ function failedThread(
   } as unknown as EnvironmentThreadShell;
 }
 
+function makeCodexProvider(
+  instanceId: string,
+  displayName: string,
+  extra?: Partial<ServerProvider>,
+): ServerProvider {
+  const caps = {
+    optionDescriptors: [
+      {
+        id: "reasoningEffort",
+        label: "Reasoning",
+        type: "select",
+        options: [
+          { id: "medium", label: "Medium", isDefault: true },
+          { id: "high", label: "High" },
+        ],
+      },
+    ],
+  } as unknown as ModelCapabilities;
+  return {
+    instanceId: ProviderInstanceId.make(instanceId),
+    driver: ProviderDriverKind.make("codex"),
+    displayName,
+    enabled: true,
+    installed: true,
+    version: "1.0.0",
+    status: "ready",
+    auth: { status: "authenticated", type: "chatgpt", label: "ChatGPT Plus Subscription" },
+    checkedAt: new Date(0).toISOString(),
+    models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: caps }],
+    slashCommands: [],
+    skills: [],
+    ...extra,
+  } as unknown as ServerProvider;
+}
+
+function makeServerConfig(providers: readonly ServerProvider[]): ServerConfig {
+  return {
+    providers,
+    settings: {
+      providerInstances: Object.fromEntries(
+        providers.map((provider) => [
+          provider.instanceId,
+          { driver: provider.driver, enabled: provider.enabled, displayName: provider.displayName },
+        ]),
+      ),
+      projectSettingsOverrides: {},
+      providerModelPreferences: {},
+    },
+  } as unknown as ServerConfig;
+}
+
 describe("UsageLimitRecoveryCard", () => {
+  beforeEach(() => {
+    mockConfirm.mockReset();
+    mockUpdateMetadata.mockReset();
+  });
   // Older servers report ChatGPT sharing limits as provider errors and may store a reset.
   it.each([
     [CHATGPT_USAGE_LIMIT_CODE, "usage_limit", null, ["Manage usage"]],
@@ -166,5 +238,154 @@ describe("UsageLimitRecoveryCard", () => {
       "Resume now",
       "Snooze until reset",
     ]);
+  });
+
+  it("confirms and switches to a sibling Codex account on limit failure without auto-resuming", () => {
+    using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
+    vi.useFakeTimers({ now: 0 });
+    const onSwitchAccount = vi.fn<(selection: ModelSelection) => void>();
+    const personal = makeCodexProvider("codex", "Codex Personal", {
+      continuation: { groupKey: "g1" },
+    });
+    const apiAccount = makeCodexProvider("codex_api", "Codex API", {
+      continuation: { groupKey: "g2" },
+      auth: { status: "authenticated", type: "apiKey", label: "OpenAI API Key" },
+    });
+    const thread = {
+      ...failedThread(new Date(DAY_MS).toISOString()),
+      projectId: ProjectId.make("proj-1"),
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4",
+        options: [
+          { id: "reasoningEffort", value: "high" },
+          { id: "fastMode", value: true },
+        ],
+      },
+    } as unknown as EnvironmentThreadShell;
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    act(() =>
+      root.render(
+        <UsageLimitRecoveryCard
+          thread={thread}
+          environmentId={"env-1" as EnvironmentId}
+          serverConfig={makeServerConfig([personal, apiAccount])}
+          canOperateThread
+          canSwitchProvider
+          activeThreadBusy
+          queueCount={1}
+          onSwitchAccount={onSwitchAccount}
+        />,
+      ),
+    );
+
+    const switchButton = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Switch account",
+    );
+    expect(switchButton).toBeDefined();
+
+    // Clicking opens confirmation; nothing switches before user confirms.
+    act(() => switchButton!.click());
+    expect(onSwitchAccount).not.toHaveBeenCalled();
+    expect(mockConfirm).toHaveBeenCalledTimes(1);
+    const request = mockConfirm.mock.calls[0]![0];
+    expect(request.title).toBe("Switch to Codex API?");
+    expect(request.message).toContain("hands off conversation context across accounts");
+    expect(request.message).toContain("pay-as-you-go billing (OpenAI API Key)");
+    expect(request.message).toContain("Running and queued work will continue without interruption");
+    expect(request.message).toContain("Nothing will be resent automatically");
+
+    // Confirming switches account preserving model and compatible options, without auto-resume.
+    act(() => request.onConfirm());
+    expect(onSwitchAccount).toHaveBeenCalledWith({
+      instanceId: ProviderInstanceId.make("codex_api"),
+      model: "gpt-5.4",
+      options: [{ id: "reasoningEffort", value: "high" }],
+    });
+    expect(mockUpdateMetadata).not.toHaveBeenCalled();
+  });
+
+  it("opens an inline account list when multiple alternative accounts exist and hides switch when locked or unauthorized", () => {
+    using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
+    vi.useFakeTimers({ now: 0 });
+    const onSwitchAccount = vi.fn<(selection: ModelSelection) => void>();
+    const personal = makeCodexProvider("codex", "Personal", { continuation: { groupKey: "g1" } });
+    const work = makeCodexProvider("codex_work", "Work", {
+      continuation: { groupKey: "g2" },
+      usageLimits: {
+        checkedAt: new Date(0).toISOString(),
+        windows: [
+          {
+            id: "primary",
+            kind: "session",
+            label: "5h",
+            usedPercent: 10,
+            resetsAt: new Date(DAY_MS).toISOString(),
+          },
+        ],
+      },
+    });
+    const backup = makeCodexProvider("codex_api", "Backup API", {
+      continuation: { groupKey: "g3" },
+      auth: { status: "authenticated", type: "apiKey", label: "OpenAI API Key" },
+    });
+    const config = makeServerConfig([personal, work, backup]);
+    const thread = {
+      ...failedThread(new Date(DAY_MS).toISOString()),
+      projectId: ProjectId.make("proj-1"),
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+    } as unknown as EnvironmentThreadShell;
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+
+    // Locked thread cannot switch across continuation groups.
+    act(() =>
+      root.render(
+        <UsageLimitRecoveryCard
+          thread={thread}
+          environmentId={"env-1" as EnvironmentId}
+          serverConfig={config}
+          canOperateThread
+          canSwitchProvider={false}
+          onSwitchAccount={onSwitchAccount}
+        />,
+      ),
+    );
+    expect(container.textContent).not.toContain("Switch account");
+
+    // Unlocked thread with 2+ targets expands inline account list with quotas and metered badge.
+    act(() =>
+      root.render(
+        <UsageLimitRecoveryCard
+          thread={thread}
+          environmentId={"env-1" as EnvironmentId}
+          serverConfig={config}
+          canOperateThread
+          canSwitchProvider
+          onSwitchAccount={onSwitchAccount}
+        />,
+      ),
+    );
+    const switchButton = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Switch account",
+    );
+    act(() => switchButton!.click());
+    expect(container.textContent).toContain("Work");
+    expect(container.textContent).toContain("5h 90% left");
+    expect(container.textContent).toContain("Backup API");
+    expect(container.textContent).toContain("Pay-as-you-go");
+    expect(mockConfirm).not.toHaveBeenCalled();
+
+    const workButton = [...container.querySelectorAll("button")].find((button) =>
+      button.textContent?.includes("Work"),
+    );
+    act(() => workButton!.click());
+    expect(mockConfirm).toHaveBeenCalledTimes(1);
+    expect(mockConfirm.mock.calls[0]![0].title).toBe("Switch to Work?");
   });
 });

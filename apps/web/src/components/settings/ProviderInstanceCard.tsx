@@ -1379,7 +1379,7 @@ export function ProviderInstanceCard({
       </SettingsSection>
 
       {setup || environmentFields.length > 0 ? (
-        <SettingsSection title={gt("Setup")}>
+        <SettingsSection data-provider-setup title={gt("Setup")}>
           {setup}
           {environmentFields.length > 0 ? (
             <div

@@ -2,11 +2,17 @@ import {
   getPromptControlledTraits,
   getTraitSelectChange,
 } from "@t3tools/client-runtime/model-traits";
+import type { ThreadStructure } from "@t3tools/client-runtime/state/models";
+import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/shell";
 import { T, useGT, useLocale, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
 import { useSheetStackOptions } from "../layout/nested-stacks";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  DEFAULT_SERVER_SETTINGS,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import {
   modelPreferencesMigrationPatch,
   resolveModelPreferences,
@@ -18,6 +24,7 @@ import type {
   ProviderOptionDescriptor,
   ProviderOptionSelection,
   RuntimeMode,
+  ServerConfig as T3ServerConfig,
   ServerSettings,
   ThreadId,
 } from "@t3tools/contracts";
@@ -60,9 +67,17 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { AppBar } from "../../components/ui/AppBar";
-import { ProviderIcon } from "../../components/ProviderIcon";
+import { ProviderIcon, ProviderInstanceIcon } from "../../components/ProviderIcon";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
+import { useNowMinuteMs } from "../../lib/clock";
 import { cn } from "../../lib/cn";
+import {
+  buildAccountSwitchConfirmation,
+  formatAccountQuotaSummary,
+  isMultiAccountQuotaDriver,
+  resolveSessionAccountSwitchState,
+  type SessionAccountSwitchState,
+} from "../../lib/providerAccountSwitching";
 import { useReduceMotionEnabled } from "../../lib/appState";
 import {
   buildModelOptions,
@@ -93,6 +108,8 @@ import {
 import { useQuietThreadStructure } from "../../state/use-thread-detail";
 import { activeComposerDraftKey, useQueuedRunEdit } from "../../state/queued-run-edit";
 import { selectThreadModel } from "../../state/thread-model-selection";
+import { useEnvironmentScope } from "../../state/session";
+import { useThreadOutboxMessages } from "../../state/use-thread-outbox";
 import { useThreadSelection } from "../../state/use-thread-selection";
 import { useSelectedThreadWorktree } from "../../state/use-selected-thread-worktree";
 import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace-snapshot-refresh";
@@ -303,6 +320,13 @@ type ThreadSettingsSessionProps = {
   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
   readonly runtimeMode: RuntimeMode;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  readonly canOperateThread?: boolean;
+  readonly activeThreadBusy?: boolean;
+  readonly queueCount?: number;
+  readonly hasThreadHistory?: boolean;
+  readonly projection?: ThreadStructure | null;
+  readonly allowAccountQuickSwitch?: boolean;
+  readonly onQuickSwitchAccount?: (selection: ModelSelection) => void;
 };
 
 /** The composer draft the sheet edits: the thread's own, or a queued message being edited. */
@@ -314,7 +338,17 @@ export type ExistingThreadSettingsRouteParams = {
 
 type ThreadSettingsSessionValue = {
   readonly environmentId: EnvironmentId | null;
+  readonly projectId: ProjectId | null;
+  readonly cwdServerConfig: T3ServerConfig | null;
   readonly providerInstanceId?: ProviderInstanceId;
+  readonly lockedProviderInstanceId?: ProviderInstanceId;
+  readonly canOperateThread: boolean;
+  readonly activeThreadBusy: boolean;
+  readonly queueCount: number;
+  readonly hasThreadHistory: boolean;
+  readonly projection: ThreadStructure | null;
+  readonly allowAccountQuickSwitch: boolean;
+  readonly onQuickSwitchAccount?: (selection: ModelSelection) => void;
   readonly providerGroups: ReadonlyArray<ProviderGroup>;
   readonly favoriteKeys: ReadonlySet<string>;
   readonly favoritesLoaded: boolean;
@@ -650,9 +684,20 @@ function ThreadSettingsSessionProvider(
   const workspaceScan =
     props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
 
+  const cwdServerConfig = serverConfigForCwd(config ?? null, props.cwd);
   const value = {
     environmentId,
+    projectId: props.projectId,
+    cwdServerConfig,
     providerInstanceId: props.providerInstanceId,
+    lockedProviderInstanceId: props.lockedProviderInstanceId,
+    canOperateThread: props.canOperateThread ?? true,
+    activeThreadBusy: props.activeThreadBusy ?? false,
+    queueCount: props.queueCount ?? 0,
+    hasThreadHistory: props.hasThreadHistory ?? false,
+    projection: props.projection ?? null,
+    allowAccountQuickSwitch: props.allowAccountQuickSwitch ?? true,
+    onQuickSwitchAccount: props.onQuickSwitchAccount,
     providerGroups,
     manageHidden,
     setManageHidden,
@@ -726,6 +771,7 @@ type ThreadSettingsProviderCatalog = {
   readonly driver: string | undefined;
   readonly iconUrl: string | undefined;
   readonly label: string;
+  readonly detail?: string | undefined;
   readonly collapsible: boolean;
   readonly collapsed: boolean;
   readonly modelCount: number;
@@ -733,6 +779,11 @@ type ThreadSettingsProviderCatalog = {
 };
 
 type ThreadSettingsCatalogItem =
+  | {
+      readonly kind: "accountSwitch";
+      readonly key: "account-switch";
+      readonly state: SessionAccountSwitchState;
+    }
   | {
       readonly kind: "provider";
       readonly key: string;
@@ -796,6 +847,187 @@ function ThreadSettingsModelListRow(props: {
   );
 }
 
+function ThreadSettingsAccountSwitchCard(props: {
+  readonly state: SessionAccountSwitchState;
+  readonly now: number;
+  readonly onClose: () => void;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const session = useThreadSettingsSession();
+  const { state, now } = props;
+
+  const handleSelectTarget = (target: SessionAccountSwitchState["switchableTargets"][number]) => {
+    if (!target.nextSelection || !session.onQuickSwitchAccount) return;
+    const nextSelection = target.nextSelection;
+    const apply = () => {
+      void Haptics.selectionAsync();
+      session.onQuickSwitchAccount?.(nextSelection);
+      props.onClose();
+    };
+    if (session.hasThreadHistory || target.isMetered) {
+      Dialog.confirm({
+        ...buildAccountSwitchConfirmation(
+          {
+            fromName: state.current.displayName,
+            target,
+            modelLabel: state.modelLabel,
+            serverConfig: session.cwdServerConfig,
+            activeThreadBusy: session.activeThreadBusy,
+            queueCount: session.queueCount,
+            hasThreadHistory: session.hasThreadHistory,
+            now,
+          },
+          messages,
+        ),
+        onConfirm: apply,
+      });
+      return;
+    }
+    apply();
+  };
+
+  return (
+    <View className="pb-2">
+      <View className="mx-4 min-h-9 flex-row items-baseline justify-between gap-2 px-1 pt-1">
+        <Text className="text-sm font-t3-medium text-foreground-muted">
+          {gt("Switch {provider} account", { provider: state.driverLabel })}
+        </Text>
+        <Text className="shrink text-xs text-foreground-muted" numberOfLines={1}>
+          {state.modelLabel}
+        </Text>
+      </View>
+      <View className="mx-4 overflow-hidden rounded-2xl bg-grouped-card">
+        {state.candidates.map((candidate, index) => {
+          const isLast = index === state.candidates.length - 1;
+          const quota = formatAccountQuotaSummary(
+            {
+              provider: candidate.provider,
+              serverConfig: session.cwdServerConfig,
+              model: state.modelSlug,
+              now,
+            },
+            messages,
+          );
+          const showMeteredBadge = candidate.isMetered;
+          const rowContent = (
+            <>
+              <ProviderInstanceIcon
+                provider={candidate.provider.driver}
+                iconUrl={candidate.provider.iconUrl}
+                displayName={candidate.displayName}
+                accentColor={candidate.accentColor}
+                showBadge
+                size={18}
+              />
+              <View className="min-w-0 flex-1 gap-0.5">
+                <View className="flex-row items-center gap-2">
+                  <Text
+                    className="min-w-0 shrink text-base font-t3-medium text-foreground"
+                    numberOfLines={1}
+                  >
+                    {candidate.displayName}
+                  </Text>
+                  {candidate.isCurrent ? (
+                    <View className="rounded-md bg-subtle-strong px-1.5 py-0.5">
+                      <Text className="text-3xs font-t3-bold text-foreground-muted">
+                        {gt("Current", { $context: "badge on the active provider account" })}
+                      </Text>
+                    </View>
+                  ) : null}
+                  {showMeteredBadge ? (
+                    <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                      <Text className="text-3xs font-t3-bold text-warning-foreground">
+                        {gt("Pay-as-you-go")}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+                {quota ? (
+                  <Text
+                    className={
+                      candidate.exhaustedWindow
+                        ? "text-xs text-warning-foreground"
+                        : "text-xs text-foreground-muted"
+                    }
+                    numberOfLines={1}
+                  >
+                    {quota}
+                  </Text>
+                ) : candidate.billingLabel ? (
+                  <Text className="text-xs text-foreground-muted" numberOfLines={1}>
+                    {candidate.billingLabel}
+                  </Text>
+                ) : null}
+              </View>
+              {candidate.isCurrent ? (
+                <SymbolView
+                  name="checkmark"
+                  size={14}
+                  tintColorClassName="accent-primary"
+                  type="monochrome"
+                />
+              ) : (
+                <SymbolView
+                  name="chevron.right"
+                  size={12}
+                  tintColorClassName="accent-icon-subtle"
+                  type="monochrome"
+                />
+              )}
+            </>
+          );
+
+          if (candidate.isCurrent) {
+            return (
+              <View
+                key={candidate.provider.instanceId}
+                accessible
+                accessibilityLabel={[
+                  candidate.displayName,
+                  gt("Current", { $context: "badge on the active provider account" }),
+                  quota,
+                ]
+                  .filter(Boolean)
+                  .join(", ")}
+                className={cn(
+                  "flex-row items-center gap-3 px-4 py-2.5",
+                  !isLast && "border-b border-border-subtle",
+                )}
+                style={{ minHeight: ROW_MIN_HEIGHT.item }}
+              >
+                {rowContent}
+              </View>
+            );
+          }
+
+          return (
+            <Pressable
+              key={candidate.provider.instanceId}
+              accessibilityRole="button"
+              accessibilityLabel={[
+                gt("Switch to {account}", { account: candidate.displayName }),
+                quota,
+                showMeteredBadge ? gt("Pay-as-you-go") : null,
+              ]
+                .filter(Boolean)
+                .join(", ")}
+              onPress={() => handleSelectTarget(candidate)}
+              className={cn(
+                "flex-row items-center gap-3 px-4 py-2.5 active:bg-subtle",
+                !isLast && "border-b border-border-subtle",
+              )}
+              style={{ minHeight: ROW_MIN_HEIGHT.item }}
+            >
+              {rowContent}
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
 function ThreadSettingsProviderListHeader(props: {
   readonly provider: ThreadSettingsProviderCatalog;
 }) {
@@ -806,6 +1038,7 @@ function ThreadSettingsProviderListHeader(props: {
     <ProviderHeader
       collapsible={props.provider.collapsible}
       collapsed={props.provider.collapsed}
+      detail={props.provider.detail}
       driver={props.provider.driver}
       iconUrl={props.provider.iconUrl}
       label={props.provider.label}
@@ -901,12 +1134,28 @@ function buildThreadSettingsCatalogItems(
   session: ThreadSettingsSessionValue,
   resolve: MessageResolver,
   locale: string,
+  now: number,
 ): ReadonlyArray<ThreadSettingsCatalogItem> {
   return session.providerGroups.flatMap((group) => {
     if (session.providerFilter !== null && group.providerKey !== session.providerFilter) {
       return [];
     }
     const driver = group.models[0]?.providerDriver ?? group.providerKey;
+    const providerSnapshot = session.cwdServerConfig?.providers.find(
+      (candidate) => candidate.instanceId === group.providerKey,
+    );
+    const quotaDetail =
+      providerSnapshot && isMultiAccountQuotaDriver(providerSnapshot.driver)
+        ? (formatAccountQuotaSummary(
+            {
+              provider: providerSnapshot,
+              serverConfig: session.cwdServerConfig,
+              model: undefined,
+              now,
+            },
+            resolve,
+          ) ?? undefined)
+        : undefined;
     const visibleModels = visibleCatalogModels({
       models: group.models,
       providerLabel: group.providerLabel,
@@ -945,6 +1194,7 @@ function buildThreadSettingsCatalogItems(
       driver,
       iconUrl: group.models[0]?.providerIconUrl,
       label: group.providerLabel,
+      ...(quotaDetail ? { detail: quotaDetail } : {}),
       collapsible,
       collapsed,
       modelCount: visibleModels.length,
@@ -1072,11 +1322,13 @@ function ThreadSettingsOptionsItem(props: {
 
 function ThreadSettingsMainContent(props: {
   readonly bottomInset: number;
+  readonly onClose: () => void;
   readonly onOpenSubmenu: (submenu: ThreadSettingsSubmenuPage) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const locale = useLocale();
+  const now = useNowMinuteMs();
   const session = useThreadSettingsSession();
   const refreshProvidersCommand = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
@@ -1124,12 +1376,38 @@ function ThreadSettingsMainContent(props: {
   const reducedMotion = useReducedMotion();
   const reduceMotionEnabled = useReduceMotionEnabled();
   const animationsReady = listLoaded && !reducedMotion && !reduceMotionEnabled;
-  const catalogItems = buildThreadSettingsCatalogItems(session, m, locale);
+  const catalogItems = buildThreadSettingsCatalogItems(session, m, locale, now);
   const hasActiveCatalogFilter =
     session.favoritesOnly ||
     session.providerFilter !== null ||
     session.searchQuery.trim().length > 0;
+  const accountSwitchState =
+    session.allowAccountQuickSwitch &&
+    session.onQuickSwitchAccount !== undefined &&
+    !session.manageHidden &&
+    !hasActiveCatalogFilter &&
+    session.pendingModel === null
+      ? resolveSessionAccountSwitchState({
+          serverConfig: session.cwdServerConfig,
+          currentSelection: session.displayedModelSelection,
+          projectId: session.projectId,
+          lockedProviderInstanceId: session.lockedProviderInstanceId,
+          canOperate: session.canOperateThread,
+          now,
+          hasThreadHistory: session.hasThreadHistory,
+          projection: session.projection,
+        })
+      : null;
   const listItems = [
+    ...(accountSwitchState?.canSwitch
+      ? ([
+          {
+            kind: "accountSwitch",
+            key: "account-switch",
+            state: accountSwitchState,
+          },
+        ] as const)
+      : []),
     ...(catalogItems.length === 0 ? ([{ kind: "empty", key: "empty" }] as const) : catalogItems),
     { kind: "options", key: "options" },
   ] satisfies ReadonlyArray<ThreadSettingsCatalogItem>;
@@ -1137,7 +1415,11 @@ function ThreadSettingsMainContent(props: {
     const item = itemProps.item;
     let content: ReactNode;
 
-    if (item.kind === "provider") {
+    if (item.kind === "accountSwitch") {
+      content = (
+        <ThreadSettingsAccountSwitchCard state={item.state} now={now} onClose={props.onClose} />
+      );
+    } else if (item.kind === "provider") {
       content = <ThreadSettingsProviderListHeader provider={item.provider} />;
     } else if (item.kind === "subProvider") {
       content = <ThreadSettingsSubProviderListHeader item={item} />;
@@ -1434,6 +1716,7 @@ function ThreadSettingsModelsScreen() {
       <ScreenContent>
         <ThreadSettingsMainContent
           bottomInset={searchToolbarInset}
+          onClose={presentation.onClose}
           onOpenSubmenu={(submenu) => {
             const title =
               submenu.kind === "runtime"
@@ -1516,6 +1799,14 @@ export function ExistingThreadSettingsRouteScreen({
   const structure = useQuietThreadStructure(selectedThreadDetailRef);
   const reportedModelSelection = useThreadReportedModelSelection(selectedThreadDetailRef);
   const threadKey = scopedThreadKey(route.params.environmentId, route.params.threadId);
+  const canOperateThread = useEnvironmentScope(
+    route.params.environmentId,
+    AuthOrchestrationOperateScope,
+  );
+  const queuedMessagesByThreadKey = useThreadOutboxMessages();
+  const queueCount = (queuedMessagesByThreadKey[threadKey] ?? []).filter(
+    (message) => message.creation === undefined,
+  ).length;
   const queuedRunEdit = useQueuedRunEdit(threadKey);
   // A queued edit can end while the sheet is open; the prompt then belongs to the thread's draft.
   const draftKey = activeComposerDraftKey(threadKey, route.params.draftKey, queuedRunEdit);
@@ -1553,6 +1844,11 @@ export function ExistingThreadSettingsRouteScreen({
   const updateModelSelection = (selection: ModelSelection) =>
     selectThreadModel(route.params, selection);
 
+  const hasThreadHistory =
+    selectedThread.latestRun !== null ||
+    selectedThread.latestUserMessageAt !== null ||
+    selectedThread.runtime !== null;
+
   return (
     <ThreadSettingsPickerScreen
       environmentId={selectedThread.environmentId}
@@ -1584,6 +1880,13 @@ export function ExistingThreadSettingsRouteScreen({
       }}
       runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
       onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
+      canOperateThread={canOperateThread}
+      activeThreadBusy={threadRuntimeIsActive(selectedThread.runtime)}
+      queueCount={queueCount}
+      hasThreadHistory={hasThreadHistory}
+      projection={structure?.projection ?? null}
+      allowAccountQuickSwitch={queuedRunEdit === null}
+      onQuickSwitchAccount={updateModelSelection}
       onClose={() => navigation.goBack()}
     />
   );
@@ -1614,6 +1917,10 @@ export function NewTaskThreadSettingsRouteScreen() {
       onUpdateOptionSelections={flow.setSelectedModelOptions}
       runtimeMode={flow.runtimeMode}
       onUpdateRuntimeMode={flow.setRuntimeMode}
+      hasThreadHistory={false}
+      onQuickSwitchAccount={(selection) =>
+        flow.setSelectedModelKey(`${selection.instanceId}:${selection.model}`, selection.options)
+      }
       onClose={() => navigation.goBack()}
     />
   );

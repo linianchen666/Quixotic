@@ -20,6 +20,7 @@ import {
   collectLimitAccounts,
   collectExternalUsageLinks,
   collectLimitPools,
+  accountUsageWindows,
   elapsedShare,
   exhaustedUsageWindow,
   paceOf,
@@ -210,6 +211,139 @@ describe("new thread model fallback", () => {
       ).toEqual(usesFallback ? fallback : defaultSelection);
     },
   );
+});
+
+describe("accountUsageWindows", () => {
+  const checkedAt = "2026-09-03T11:00:00.000Z";
+
+  it("drops expired and non-numeric windows while keeping active ones with unknown or future resets", () => {
+    const target = provider({
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          { ...window, id: "primary", usedPercent: 25, resetsAt: "2026-09-03T14:00:00.000Z" },
+          { ...window, id: "expired", usedPercent: 80, resetsAt: "2026-09-03T11:59:59.000Z" },
+          { ...window, id: "at_boundary", usedPercent: 50, resetsAt: "2026-09-03T12:00:00.000Z" },
+          { ...window, id: "no_reset", usedPercent: 10, resetsAt: undefined },
+          { ...window, id: "bad_reset", usedPercent: 15, resetsAt: "not-a-date" },
+          { ...window, id: "nan_percent", usedPercent: Number.NaN },
+        ],
+      },
+    });
+    expect(accountUsageWindows(target, undefined, now).map((entry) => entry.id)).toEqual([
+      "primary",
+      "no_reset",
+      "bad_reset",
+    ]);
+  });
+
+  it("separates Antigravity Gemini and 3p windows by model and returns all when model is undefined", () => {
+    const target = provider({
+      driver: ProviderDriverKind.make("antigravity"),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          { ...window, id: "gemini-5h", usedPercent: 20 },
+          { ...window, id: "gemini-weekly", usedPercent: 35 },
+          { ...window, id: "3p-5h", usedPercent: 75 },
+          { ...window, id: "shared-budget", usedPercent: 10 },
+        ],
+      },
+    });
+    expect(accountUsageWindows(target, "gemini-4-neon", now).map((entry) => entry.id)).toEqual([
+      "gemini-5h",
+      "gemini-weekly",
+      "shared-budget",
+    ]);
+    expect(accountUsageWindows(target, "claude-opus-5-5", now).map((entry) => entry.id)).toEqual([
+      "3p-5h",
+      "shared-budget",
+    ]);
+    expect(accountUsageWindows(target, "gpt-6-luna", now).map((entry) => entry.id)).toEqual([
+      "3p-5h",
+      "shared-budget",
+    ]);
+    expect(accountUsageWindows(target, "custom-model", now).map((entry) => entry.id)).toEqual([
+      "gemini-5h",
+      "gemini-weekly",
+      "3p-5h",
+      "shared-budget",
+    ]);
+    expect(accountUsageWindows(target, undefined, now).map((entry) => entry.id)).toEqual([
+      "gemini-5h",
+      "gemini-weekly",
+      "3p-5h",
+      "shared-budget",
+    ]);
+  });
+
+  it("reuses Codex, Cursor, OpenCode, and model/provider scoped window filters", () => {
+    const codexWithPlan = provider({
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          { ...window, id: "primary", usedPercent: 30 },
+          { ...window, id: "individual", usedPercent: 90 },
+        ],
+      },
+    });
+    expect(accountUsageWindows(codexWithPlan, "gpt-5.4", now).map((entry) => entry.id)).toEqual([
+      "primary",
+    ]);
+    expect(accountUsageWindows(codexWithPlan, undefined, now).map((entry) => entry.id)).toEqual([
+      "primary",
+      "individual",
+    ]);
+
+    const codexCreditsOnly = provider({
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits: {
+        checkedAt,
+        windows: [{ ...window, id: "individual", usedPercent: 90 }],
+      },
+    });
+    expect(accountUsageWindows(codexCreditsOnly, "gpt-5.4", now).map((entry) => entry.id)).toEqual([
+      "individual",
+    ]);
+
+    const cursorProvider = provider({
+      driver: ProviderDriverKind.make("cursor"),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          { ...window, id: "totalPercentUsed", usedPercent: 50 },
+          { ...window, id: "autoPercentUsed", usedPercent: 40 },
+          { ...window, id: "apiPercentUsed", usedPercent: 60 },
+        ],
+      },
+    });
+    expect(
+      accountUsageWindows(cursorProvider, "composer-2.5", now).map((entry) => entry.id),
+    ).toEqual(["autoPercentUsed", "apiPercentUsed"]);
+    expect(
+      accountUsageWindows(cursorProvider, "claude-opus-5-5", now).map((entry) => entry.id),
+    ).toEqual(["apiPercentUsed"]);
+
+    const opencodeProvider = provider({
+      driver: ProviderDriverKind.make("opencode"),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          { ...window, id: "go_weekly", usedPercent: 40 },
+          { ...window, id: "model_only", usedPercent: 20, modelIds: ["opencode/special"] },
+          { ...window, id: "provider_only", usedPercent: 10, providerIds: ["opencode"] },
+        ],
+      },
+    });
+    expect(
+      accountUsageWindows(opencodeProvider, "opencode/special", now).map((entry) => entry.id),
+    ).toEqual(["model_only", "provider_only"]);
+    expect(
+      accountUsageWindows(opencodeProvider, "opencode-go/fast", now).map((entry) => entry.id),
+    ).toEqual(["go_weekly"]);
+  });
 });
 
 describe("pace", () => {

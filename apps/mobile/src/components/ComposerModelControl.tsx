@@ -1,4 +1,5 @@
 import type { ModelSelection, ProviderDriverKind } from "@t3tools/contracts";
+import type { PressableProps } from "react-native";
 import { useGT, useMessages } from "gt-react-native";
 import {
   buildTraitsTriggerDisplay,
@@ -21,6 +22,8 @@ export function ComposerModelControl(props: {
   readonly size?: "regular" | "large";
   readonly iconOnly?: boolean;
   readonly onPress: () => void;
+  readonly onLongPress?: PressableProps["onLongPress"];
+  readonly onTouchStart?: PressableProps["onTouchStart"];
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -116,6 +119,8 @@ export function ComposerModelControl(props: {
       }
       maxWidth="100%"
       onPress={props.onPress}
+      onLongPress={props.onLongPress}
+      onTouchStart={props.onTouchStart}
     />
   );
 }

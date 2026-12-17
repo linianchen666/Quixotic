@@ -5,6 +5,8 @@ import { type AppModelOption } from "../../modelSelection";
 import { useGT, useMessages } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
+import type { AccountSwitcherState } from "./accountSwitcher.logic";
+import { ComposerAccountSwitcher } from "./ComposerAccountSwitcher";
 import { ComposerControl } from "./ComposerControl";
 import {
   ComposerFooterModeControls,
@@ -87,6 +89,8 @@ export function ComposerControlsBar(props: {
   onModelPickerOpenChange: (open: boolean) => void;
   modelPickerIconClassName: string | undefined;
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
+  accountSwitcherState?: AccountSwitcherState | undefined;
+  onRequestAccountSwitch?: ((instanceId: ProviderInstanceId) => void) | undefined;
 }) {
   const {
     environmentId,
@@ -131,18 +135,25 @@ export function ComposerControlsBar(props: {
     onModelPickerOpenChange,
     modelPickerIconClassName,
     getModelDisabledReason,
+    accountSwitcherState,
+    onRequestAccountSwitch,
   } = props;
   const accessMatchesDefault = compatibleRuntimeMode === defaultRuntimeMode;
+  const hasAccountSwitcher =
+    accountSwitcherState?.visible === true && onRequestAccountSwitch !== undefined;
   const {
     accessDisplay,
+    showAccountBlock,
     showModeBlock,
     hiddenBlockCount: restingHiddenBlockCount,
     hiddenBlockIds: hiddenRestingBlockIds,
+    overflowShowsAccount,
     overflowShowsPermissions,
     pickerOwnsModeShortcut,
   } = resolveComposerControlsOwnership({
     matchesDefault: accessMatchesDefault || props.permissionsShownInStrip,
     collapsed: composerControlsCollapsed,
+    showAccount: hasAccountSwitcher,
     measuredHiddenBlockCount,
   });
   const controlSize = composerControlsCollapsed ? "xs" : "sm";
@@ -165,24 +176,44 @@ export function ComposerControlsBar(props: {
     onPromptEdit,
   });
   const effort = describeComposerEffort(traitsInput, props.effortDisplay, controlSize, m);
-  const restingBlockDefs = showModeBlock
-    ? [
-        {
-          id: "mode",
-          content: (
-            <ComposerFooterModeControls
-              runtimeMode={compatibleRuntimeMode}
-              runtimeModeOptions={compatibleRuntimeModeOptions}
-              size={controlSize}
-              hidden={composerControlsHidden || restingHiddenBlockCount > 0}
-              accessDisplay={accessDisplay}
-              emphasized={!accessMatchesDefault}
-              onRuntimeModeChange={handleRuntimeModeChange}
-            />
-          ),
-        },
-      ]
-    : [];
+  const openModelPicker = () => onModelPickerOpenChange(true);
+  const restingBlockDefs = [
+    ...(showAccountBlock && accountSwitcherState && onRequestAccountSwitch
+      ? [
+          {
+            id: "account" as const,
+            content: (
+              <ComposerAccountSwitcher
+                state={accountSwitcherState}
+                size={controlSize}
+                hidden={composerControlsHidden || overflowShowsAccount}
+                disabled={providerCatalogPending}
+                onRequestSwitch={onRequestAccountSwitch}
+                onOpenModelPicker={openModelPicker}
+              />
+            ),
+          },
+        ]
+      : []),
+    ...(showModeBlock
+      ? [
+          {
+            id: "mode" as const,
+            content: (
+              <ComposerFooterModeControls
+                runtimeMode={compatibleRuntimeMode}
+                runtimeModeOptions={compatibleRuntimeModeOptions}
+                size={controlSize}
+                hidden={composerControlsHidden || overflowShowsPermissions}
+                accessDisplay={accessDisplay}
+                emphasized={!accessMatchesDefault}
+                onRuntimeModeChange={handleRuntimeModeChange}
+              />
+            ),
+          },
+        ]
+      : []),
+  ];
   // Its own element, so typing (which rebuilds the controls around it) leaves it cached.
   const composerModelPicker = (
     <ComposerModelPicker
@@ -304,6 +335,10 @@ export function ComposerControlsBar(props: {
             runtimeModeOptions={compatibleRuntimeModeOptions}
             size={controlSize}
             hidden={composerControlsHidden || hiddenRestingBlockIds.length === 0}
+            showAccount={overflowShowsAccount}
+            accountSwitcherState={accountSwitcherState}
+            onRequestAccountSwitch={onRequestAccountSwitch}
+            onOpenModelPicker={openModelPicker}
             // Permissions join the overflow only when their normal home is in it.
             showPermissions={overflowShowsPermissions}
             onRuntimeModeChange={handleRuntimeModeChange}

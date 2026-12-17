@@ -147,6 +147,7 @@ import {
   type LayoutVariant,
 } from "../../lib/layout";
 import { editPendingThreadMessage } from "../../state/edit-pending-thread-message";
+import { selectThreadModel } from "../../state/thread-model-selection";
 import { environmentCatalog } from "../../connection/catalog";
 import { useThreadDevicePreviewCount } from "../../state/device";
 import { ThreadBrowserFloat } from "../browser/ThreadBrowserFloat";
@@ -1747,6 +1748,24 @@ function ThreadDetailBody(
                       key={props.selectedThread.latestRun?.runId}
                       thread={props.selectedThread}
                       environmentId={props.environmentId}
+                      serverConfig={props.serverConfig}
+                      threadCwd={props.threadCwd ?? props.projectWorkspaceRoot}
+                      canOperateThread={props.canOperateThread}
+                      canSwitchProvider={props.canSwitchThreadProvider}
+                      activeThreadBusy={props.activeThreadBusy}
+                      queueCount={props.selectedThreadQueueCount}
+                      queuedRunEditing={props.queuedRunEdit !== null}
+                      pendingHandoff={props.pendingHandoff}
+                      onSwitchAccount={(selection) =>
+                        selectThreadModel(
+                          {
+                            environmentId: props.environmentId,
+                            threadId: props.selectedThread.id,
+                            ...(props.composerDraftKey ? { draftKey: props.composerDraftKey } : {}),
+                          },
+                          selection,
+                        )
+                      }
                     />
                     <ChildThreadApprovals
                       threadRef={props.selectedThreadDetailRef}

@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { useLocation } from "@tanstack/react-router";
 import { usesChatGptSharing } from "@t3tools/shared/usageLimits";
 import { T, Var } from "gt-react";
 import { useState } from "react";
@@ -28,9 +29,14 @@ function readAcknowledgedProfiles(): string[] {
 }
 
 export function ChatGptWelcomeCoordinator() {
+  const pathname = useLocation({ select: (location) => location.pathname });
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
   const providersByEnvironment = useAtomValue(environmentPresentations.providersByEnvironmentAtom);
   const [acknowledged, setAcknowledged] = useState(readAcknowledgedProfiles);
+  // Defer while a full-page route modal (Settings / Usage) is open so two sibling
+  // Base UI modal dialogs never race `markOthers` and mutually set `aria-hidden="true"`.
+  const deferredForRouteModal =
+    pathname === "/settings" || pathname.startsWith("/settings/") || pathname === "/usage";
   const profiles = [...presentations].flatMap(([environmentId, presentation]) =>
     presentation.connection.phase !== "connected"
       ? []
@@ -46,7 +52,9 @@ export function ChatGptWelcomeCoordinator() {
             providerName: provider.displayName ?? "Codex",
           })),
   );
-  const next = profiles.find((profile) => !acknowledged.includes(profile.key));
+  const next = deferredForRouteModal
+    ? undefined
+    : profiles.find((profile) => !acknowledged.includes(profile.key));
   const dismiss = () => {
     if (!next) return;
     const updated = [...acknowledged, next.key];

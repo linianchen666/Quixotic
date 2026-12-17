@@ -36,6 +36,7 @@ type RecoveryProps = {
   timestampFormat: TimestampFormat;
   resetPassed?: boolean;
   displayPassed?: boolean;
+  onSwitchAccount?: (() => void) | undefined;
   onChange: (recovery: OrchestrationV2LimitRecoveryUpdate) => Promise<void>;
 };
 
@@ -98,6 +99,11 @@ export function usageLimitRecoveryBannerItem(
   const recoveryActions = canSchedule ? (
     <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
   ) : null;
+  const switchAccountAction = props.onSwitchAccount ? (
+    <Button size="xs" variant="ghost" onClick={props.onSwitchAccount}>
+      {resolve(msg("Switch account"))}
+    </Button>
+  ) : null;
   const resumesUpcoming = resumes && !displayPassed;
   const shownAt = resumesUpcoming ? displayAt : resetAt;
   const formattedTime = shownAt
@@ -119,7 +125,13 @@ export function usageLimitRecoveryBannerItem(
       icon: <GaugeIcon />,
       title: resolve(msg("Usage limit reached")),
       description: resetDescription,
-      actions: recoveryActions,
+      actions:
+        recoveryActions || switchAccountAction ? (
+          <>
+            {recoveryActions}
+            {switchAccountAction}
+          </>
+        ) : null,
     };
   }
   // OpenAI's partner guidelines specify this ChatGPT notice and its actions.
@@ -137,6 +149,7 @@ export function usageLimitRecoveryBannerItem(
     actions: (
       <>
         {recoveryActions}
+        {switchAccountAction}
         {workspaceLimit ? (
           <Button size="xs" variant="ghost" onClick={copyAdminRequest}>
             <T>Copy request for admin</T>

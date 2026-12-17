@@ -100,6 +100,8 @@ import { useManagedPolicy } from "~/state/managedPolicy";
 import { ExpandableText } from "./ExpandableText";
 import { IntervalSecondsField } from "./IntervalSecondsField";
 import { ProviderInstanceCard } from "./ProviderInstanceCard";
+import { ProviderAccountsSection } from "./ProviderAccountsSection";
+import { isUnifiedAccountDriver } from "./ProviderAccountsSection.logic";
 import { useSecretSources } from "./SecretSourceInput";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
@@ -382,7 +384,8 @@ function ProviderSettingsPanelContent(target: ProviderSettingsTarget) {
   {
     if (
       !target.scoped &&
-      (searchTargetId === searchableSetting("provider-health-check-interval").id ||
+      (searchTargetId === searchableSetting("provider-accounts").id ||
+        searchTargetId === searchableSetting("provider-health-check-interval").id ||
         searchTargetId === searchableSetting("usage-providers").id) &&
       !selectedEnvironmentCanRenderSettings &&
       searchableEnvironmentId !== undefined
@@ -618,6 +621,7 @@ export function EnvironmentProviderSettings({
   >(() => new Set());
   const refreshingRef = useRef(false);
   const updatingInstanceIdsRef = useRef<Set<ProviderInstanceId>>(new Set());
+  const providerDetailRef = useRef<HTMLDivElement>(null);
 
   const acceptUrlAuthentication = useStableCallback(
     (instanceId: ProviderInstanceId, action: AcpRegistryUrlAuthAction) => {
@@ -817,6 +821,38 @@ export function EnvironmentProviderSettings({
   const selectedRow =
     rows.find((row) => row.instanceId === selectedInstanceId) ??
     (targetInstanceMissing ? null : (rows[0] ?? null));
+  const accountRows = rows
+    .filter((row) => isUnifiedAccountDriver(row.driver))
+    .map((row) => ({
+      instanceId: row.instanceId,
+      explicitInstance: row.explicitInstance,
+      driver: row.driver,
+      isDefault: row.isDefault,
+      isDirty: row.isDirty === true,
+    }));
+
+  const focusInstanceSection = useStableCallback(
+    (instanceId: ProviderInstanceId, preferSetup: boolean) => {
+      const alreadySelected = selectedRow?.instanceId === instanceId;
+      setSelectedInstanceId(instanceId);
+      const detail = providerDetailRef.current;
+      if (!detail) return;
+      const target =
+        preferSetup && alreadySelected
+          ? (detail.querySelector<HTMLElement>("[data-provider-setup]") ?? detail)
+          : detail;
+      const behavior = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+        ? "auto"
+        : "smooth";
+      target.scrollIntoView({ behavior, block: "nearest" });
+    },
+  );
+  const focusInstanceAuth = useStableCallback((instanceId: ProviderInstanceId) =>
+    focusInstanceSection(instanceId, true),
+  );
+  const focusInstanceDetail = useStableCallback((instanceId: ProviderInstanceId) =>
+    focusInstanceSection(instanceId, false),
+  );
 
   const persistInstance = async (
     instanceId: ProviderInstanceId,
@@ -1025,6 +1061,45 @@ export function EnvironmentProviderSettings({
 
   return (
     <>
+      {deviceTabs || readOnly ? (
+        <div className="space-y-2.5">
+          {deviceTabs ? (
+            <div className="flex min-h-11 min-w-0 items-center gap-2 px-3 sm:px-4">
+              {deviceTabs}
+            </div>
+          ) : null}
+          {readOnly ? (
+            <SettingsGroup divided={false} className="overflow-hidden">
+              <SettingsRow
+                title={gt("Limited permissions")}
+                description={gt(
+                  "This session can view {environment}''s providers but can't change their settings.",
+                  { environment: environmentLabel },
+                )}
+              />
+            </SettingsGroup>
+          ) : null}
+        </div>
+      ) : null}
+
+      <ProviderAccountsSection
+        environmentId={environmentId}
+        environmentLabel={environmentLabel}
+        readOnly={readOnly}
+        canWriteSettings={canWriteSettings}
+        settings={settings}
+        serverProviders={serverProviders}
+        rows={accountRows}
+        selectedInstanceId={selectedRow?.instanceId ?? null}
+        onSelectInstance={setSelectedInstanceId}
+        onFocusInstanceAuth={focusInstanceAuth}
+        onFocusInstanceDetail={focusInstanceDetail}
+        onUpdateInstance={updateInstance}
+        onDeleteInstance={deleteInstance}
+        onResetDefaultInstance={resetDefaultInstance}
+        onUpdateSettings={updateSettings}
+      />
+
       <SettingsSection
         {...searchableSetting("providers")}
         variant="plain"
@@ -1084,20 +1159,6 @@ export function EnvironmentProviderSettings({
           </div>
         }
       >
-        {deviceTabs ? (
-          <div className="flex min-h-11 min-w-0 items-center gap-2 px-3 sm:px-4">{deviceTabs}</div>
-        ) : null}
-        {readOnly ? (
-          <SettingsGroup divided={false} className="overflow-hidden">
-            <SettingsRow
-              title={gt("Limited permissions")}
-              description={gt(
-                "This session can view {environment}''s providers but can't change their settings.",
-                { environment: environmentLabel },
-              )}
-            />
-          </SettingsGroup>
-        ) : null}
         <SettingsGroup
           divided={false}
           className={cn(
@@ -1127,7 +1188,11 @@ export function EnvironmentProviderSettings({
             </ScrollArea>
           </div>
 
-          <div data-provider-detail className="min-w-0 @min-[48rem]/providers:min-h-0">
+          <div
+            ref={providerDetailRef}
+            data-provider-detail
+            className="min-w-0 @min-[48rem]/providers:min-h-0"
+          >
             {selectedRow ? (
               <ScrollArea scrollFade chainVerticalScroll className="@min-[48rem]/providers:h-full">
                 {/* Flat sections run dividers edge to edge and inset text like the list beside them. */}

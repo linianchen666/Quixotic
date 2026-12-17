@@ -24,56 +24,87 @@ import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
 
 const MINUTE = 60_000;
 
+function isUsageWindowActive(window: ServerProviderUsageWindow, now: number): boolean {
+  return (
+    !window.resetsAt ||
+    !Number.isFinite(Date.parse(window.resetsAt)) ||
+    Date.parse(window.resetsAt) > now
+  );
+}
+
+function usageWindowMatchesModel(
+  provider: ServerProvider,
+  allWindows: readonly ServerProviderUsageWindow[],
+  window: ServerProviderUsageWindow,
+  model: string,
+): boolean {
+  if (window.modelIds !== undefined && !window.modelIds.includes(model)) {
+    return false;
+  }
+  if (window.providerIds !== undefined && !window.providerIds.includes(model.split("/")[0] ?? "")) {
+    return false;
+  }
+  switch (provider.driver) {
+    case "cursor":
+      return /^(auto|default|grok|composer)/.test(model)
+        ? window.id === "autoPercentUsed" || window.id === "apiPercentUsed"
+        : window.id === "apiPercentUsed";
+    case "antigravity": {
+      // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
+      const family = model.match(/^(gemini|claude|gpt)-/)?.[1];
+      const pool = window.id.match(/^(gemini|3p)-/)?.[1];
+      return (
+        pool === undefined || family === undefined || (pool === "gemini") === (family === "gemini")
+      );
+    }
+    case "codex": {
+      // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
+      const hasPlanWindows = allWindows.some(
+        (candidate) => candidate.id === "primary" || candidate.id === "secondary",
+      );
+      return window.id !== "individual" || !hasPlanWindows;
+    }
+    case "opencode":
+      return !window.id.startsWith("go_") || model.startsWith("opencode-go/");
+    default:
+      return true;
+  }
+}
+
+export function accountUsageWindows(
+  provider: ServerProvider,
+  model: string | undefined,
+  now: number,
+): readonly ServerProviderUsageWindow[] {
+  const allWindows = provider.usageLimits?.windows ?? [];
+  return allWindows.filter(
+    (window) =>
+      typeof window.usedPercent === "number" &&
+      Number.isFinite(window.usedPercent) &&
+      isUsageWindowActive(window, now) &&
+      (model === undefined || usageWindowMatchesModel(provider, allWindows, window, model)),
+  );
+}
+
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
   model?: string,
 ) {
-  const windows = provider?.usageLimits?.windows ?? [];
-  const exhausted = windows.filter(
-    (window) =>
-      (window.usedPercent ?? 0) >= 100 &&
-      (model === undefined || window.modelIds === undefined || window.modelIds.includes(model)) &&
-      (model === undefined ||
-        window.providerIds === undefined ||
-        window.providerIds.includes(model.split("/")[0] ?? "")) &&
-      (!window.resetsAt ||
-        !Number.isFinite(Date.parse(window.resetsAt)) ||
-        Date.parse(window.resetsAt) > now),
+  if (!provider) return undefined;
+  const exhausted = accountUsageWindows(provider, model, now).filter(
+    (window) => window.usedPercent >= 100,
   );
-  if (model === undefined) return exhausted[0];
-  switch (provider?.driver) {
-    case "cursor": {
-      const api = exhausted.find((window) => window.id === "apiPercentUsed");
-      const auto = exhausted.find((window) => window.id === "autoPercentUsed");
-      return /^(auto|default|grok|composer)/.test(model) ? auto && api : api;
-    }
-    case "antigravity": {
-      // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
-      const family = model.match(/^(gemini|claude|gpt)-/)?.[1];
-      return exhausted.find((window) => {
-        const pool = window.id.match(/^(gemini|3p)-/)?.[1];
-        return (
-          pool === undefined ||
-          family === undefined ||
-          (pool === "gemini") === (family === "gemini")
-        );
-      });
-    }
-    case "codex": {
-      // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
-      const hasPlanWindows = windows.some(
-        (window) => window.id === "primary" || window.id === "secondary",
-      );
-      return exhausted.find((window) => window.id !== "individual" || !hasPlanWindows);
-    }
-    case "opencode":
-      return exhausted.find(
-        (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
-      );
-    default:
-      return exhausted[0];
+  if (
+    model !== undefined &&
+    provider.driver === "cursor" &&
+    /^(auto|default|grok|composer)/.test(model)
+  ) {
+    const api = exhausted.find((window) => window.id === "apiPercentUsed");
+    const auto = exhausted.find((window) => window.id === "autoPercentUsed");
+    return auto && api;
   }
+  return exhausted[0];
 }
 
 export function resolveNewThreadModelSelection(input: {

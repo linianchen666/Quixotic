@@ -1,5 +1,7 @@
 import { RunId } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
+import { CHATGPT_USAGE_LIMIT_CODE } from "@t3tools/shared/usageLimits";
+import { isValidElement, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { usageLimitRecoveryBannerItem } from "./UsageLimitRecoveryBanner";
@@ -82,5 +84,76 @@ describe("usageLimitRecoveryBannerItem", () => {
         .mockReturnValue(new Date(2026, 9, 20, 16, 5).getTime());
       expect(makeScheduled().description).toBe("Reset 15:00");
     }
+  });
+
+  it("adds a Switch account action while preserving wait-for-reset and ChatGPT notices", () => {
+    using _now = vi.spyOn(Date, "now").mockReturnValue(stoppedAt.getTime());
+    const resetAt = new Date(2026, 9, 20, 17, 30).toISOString();
+    const collectChildren = (node: ReactNode): ReactNode[] => {
+      if (node == null || typeof node === "boolean") return [];
+      if (Array.isArray(node)) return node.flatMap(collectChildren);
+      if (isValidElement<{ children?: ReactNode }>(node)) {
+        return [node, ...collectChildren(node.props.children)];
+      }
+      return [node];
+    };
+    const onSwitchAccount = vi.fn();
+
+    const standard = usageLimitRecoveryBannerItem({
+      runId: RunId.make("run-1"),
+      errorCode: null,
+      resetAt,
+      stoppedAt: stoppedAt.toISOString(),
+      settled: false,
+      requestPending: false,
+      snoozedUntil: null,
+      recovery: null,
+      timestampFormat: "24-hour",
+      onSwitchAccount,
+      onChange: async () => {},
+    });
+    const standardNodes = collectChildren(standard.actions);
+    expect(standard.description).toBe("Resets 17:30");
+    expect(standardNodes).toContain("Switch account");
+    expect(
+      standardNodes.some(
+        (node) =>
+          isValidElement(node) &&
+          typeof node.type === "function" &&
+          node.type.name === "RecoveryActions",
+      ),
+    ).toBe(true);
+
+    const noResetTime = usageLimitRecoveryBannerItem({
+      runId: RunId.make("run-2"),
+      errorCode: null,
+      resetAt: null,
+      stoppedAt: stoppedAt.toISOString(),
+      settled: false,
+      requestPending: false,
+      snoozedUntil: null,
+      recovery: null,
+      timestampFormat: "24-hour",
+      onSwitchAccount,
+      onChange: async () => {},
+    });
+    expect(noResetTime.description).toBe("Reset time unavailable; retry manually");
+    expect(collectChildren(noResetTime.actions)).toContain("Switch account");
+
+    const chatGpt = usageLimitRecoveryBannerItem({
+      runId: RunId.make("run-3"),
+      errorCode: CHATGPT_USAGE_LIMIT_CODE,
+      resetAt,
+      stoppedAt: stoppedAt.toISOString(),
+      settled: false,
+      requestPending: false,
+      snoozedUntil: null,
+      recovery: null,
+      timestampFormat: "24-hour",
+      onSwitchAccount,
+      onChange: async () => {},
+    });
+    expect(chatGpt.title).toBe("ChatGPT usage limit reached");
+    expect(collectChildren(chatGpt.actions)).toContain("Switch account");
   });
 });

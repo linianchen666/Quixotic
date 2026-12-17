@@ -45,6 +45,8 @@ import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFind, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
 import { useUsageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
+import { AccountSwitchConfirmDialog } from "./chat/ComposerAccountSwitcher";
+import { useComposerAccountSwitcher } from "./chat/useComposerAccountSwitcher";
 import {
   isThreadEnvironmentLocked,
   resolveDraftHeroState,
@@ -2767,6 +2769,50 @@ export default function ChatView(props: ChatViewProps) {
     );
     return item ? [item] : [];
   });
+  const accountHasActiveRun =
+    phase === "connecting" ||
+    phase === "running" ||
+    (serverProjection?.runs.some(
+      (run) =>
+        run.status === "preparing" ||
+        run.status === "starting" ||
+        run.status === "running" ||
+        run.status === "waiting",
+    ) ??
+      false);
+  const accountHasQueuedRuns =
+    serverProjection?.runs.some((run) => run.status === "queued") ?? false;
+  const accountSwitcher = useComposerAccountSwitcher({
+    providerStatuses,
+    settings,
+    activeProjectId: activeProject?.id ?? null,
+    threadRef: composerDraftTarget,
+    threadModelSelection: activeThread?.modelSelection,
+    projectModelSelection: activeProjectDefaultModelSelection,
+    threadStarted: threadHasStarted(activeThread),
+    hasStartedSession: activeRuntime !== null,
+    candidateInstanceIds: [
+      activeRuntime?.providerInstanceId,
+      activeThread?.modelSelection.instanceId,
+      activeProjectDefaultModelSelection?.instanceId,
+    ],
+    lockedProvider: modelPickerLockedProvider,
+    lockedInstanceId: activeRuntime?.providerInstanceId ?? activeThread?.modelSelection.instanceId,
+    supportsProviderSwitchingViaHandoff,
+    currentProviderInstanceId: activeRuntime?.providerInstanceId ?? null,
+    multipleModelSelections,
+    canOperateThread,
+    hasActiveRun: accountHasActiveRun,
+    hasQueuedRuns: accountHasQueuedRuns,
+    isEditingQueuedMessage: queuedRunEdit.isEditing,
+    isSendBusy: isSendBusy || queuedRunEdit.isSaving || isRevertingCheckpoint,
+    hasPendingRequests: pendingApprovals.length > 0 || pendingUserInputs.length > 0,
+  });
+  const openAccountSwitcherForStable = useStableCallback(accountSwitcher.openForAccount);
+  const openAccountSwitcherFromBannerStable = useStableCallback(
+    accountSwitcher.openFromUsageLimitBanner,
+  );
+  const closeAccountSwitcherDialogStable = useStableCallback(accountSwitcher.closeDialog);
   const limitRecoveryBanner = useUsageLimitRecoveryBannerItem(
     limitRecoveryRun !== null && activeThreadShell !== null
       ? {
@@ -2779,6 +2825,10 @@ export default function ChatView(props: ChatViewProps) {
           recovery: activeThreadShell.limitRecovery ?? null,
           snoozedUntil: activeThreadShell.snoozedUntil,
           timestampFormat,
+          onSwitchAccount:
+            accountSwitcher.state.availableBannerTargets.length > 0
+              ? openAccountSwitcherFromBannerStable
+              : undefined,
           onChange: async (limitRecovery) => {
             const result = await updateThreadMetadata({
               environmentId,
@@ -3109,6 +3159,7 @@ export default function ChatView(props: ChatViewProps) {
   const {
     getModelDisabledReason,
     handleRuntimeModeChangeStable,
+    onAccountSwitchStable,
     onEnvModeChangeStable,
     onProviderModelSelectStable,
     onStartFromOriginChange,
@@ -3130,6 +3181,7 @@ export default function ChatView(props: ChatViewProps) {
     canOverrideServerThreadEnvMode,
     setPendingServerThreadEnvModeEntry,
     setPendingServerThreadStartFromOriginByThreadId,
+    accountSwitchBlockReason: accountSwitcher.state.sessionBlockReason,
     scheduleComposerFocus: scheduleComposerFocusStable,
   });
   const { onResume, isResuming } = useComposerResume({
@@ -4066,6 +4118,8 @@ export default function ChatView(props: ChatViewProps) {
                                 onProviderModelSelect={onProviderModelSelectStable}
                                 onOpenProviderSetup={openProviderSetupStable}
                                 getModelDisabledReason={getModelDisabledReason}
+                                accountSwitcherState={accountSwitcher.state}
+                                onRequestAccountSwitch={openAccountSwitcherForStable}
                                 handleRuntimeModeChange={handleRuntimeModeChangeStable}
                                 focusComposer={focusComposerStable}
                                 scheduleComposerFocus={scheduleComposerFocusStable}
@@ -4366,6 +4420,13 @@ export default function ChatView(props: ChatViewProps) {
         </ChatRightPanel>
       ) : null}
 
+      <AccountSwitchConfirmDialog
+        request={accountSwitcher.dialogRequest}
+        state={accountSwitcher.state}
+        threadStarted={threadHasStarted(activeThread)}
+        onClose={closeAccountSwitcherDialogStable}
+        onConfirm={onAccountSwitchStable}
+      />
       <RevertConfirmHost
         threadKey={routeThreadKey}
         environmentId={environmentId}

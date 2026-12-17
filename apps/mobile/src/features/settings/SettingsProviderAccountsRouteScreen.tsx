@@ -1,5 +1,9 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import { T, useGT, Var } from "gt-react-native";
+import {
+  normalizeProviderAccentColor,
+  resolveProviderInstanceDisplayName,
+} from "@t3tools/client-runtime/state/provider-instance-display";
+import { T, useGT, useMessages, Var } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import {
   isAtomCommandInterrupted,
@@ -9,9 +13,14 @@ import {
 import {
   AuthProvidersManageScope,
   isManagedDriverAllowed,
+  ProviderDriverKind,
   type ProviderAuthResponse,
+  type ServerConfig,
   type ServerProvider,
+  type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
+import { remainingPercent } from "@t3tools/shared/usageLimits";
+import { formatResetsIn, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 import { Pressable, ScrollView, TextInput, useWindowDimensions, View } from "react-native";
@@ -21,17 +30,26 @@ import { m } from "../../i18n/messages";
 
 import type { MenuAction } from "@react-native-menu/menu";
 
+import { ProviderIcon, ProviderInstanceIcon } from "../../components/ProviderIcon";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { Menu } from "../../components/ui/Menu";
+import { RefreshControl } from "../../components/ui/RefreshControl";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
+import {
+  isMeteredBillingProvider,
+  isMultiAccountQuotaDriver,
+  resolveAccountUsageWindows,
+} from "../../lib/providerAccountSwitching";
 import { environmentPresentations } from "../../state/presentation";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
+import { useRefreshLimits } from "../usage/UsageLimitsSection";
+import { usageProviderKind, useProviderColors } from "../usage/usageProviders";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
@@ -39,12 +57,20 @@ import { AddClaudeAccount, ClaudeAccount } from "./ClaudeAccounts";
 import { CLAUDE_DRIVER } from "./claude-accounts";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 
+const CODEX_DRIVER = ProviderDriverKind.make("codex");
+const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
+
 export function SettingsProviderAccountsRouteScreen() {
   const gt = useGT();
   const environmentMenu = useSettingsEnvironmentMenu();
   const { selectedTargets } = useSettingsEnvironmentFilter();
   const permittedEnvironments = useEnvironmentsWithScope(selectedTargets, AuthProvidersManageScope);
   const providersByEnvironment = useAtomValue(environmentPresentations.providersByEnvironmentAtom);
+  const selectedEnvironmentIds = new Set(selectedTargets.map((target) => target.environmentId));
+  const { now, refreshing, refresh } = useRefreshLimits(
+    selectedEnvironmentIds,
+    selectedTargets.length > 0,
+  );
   const insets = useSafeAreaInsets();
   return (
     <SettingsScreen title={gt("Providers")} menus={[environmentMenu]}>
@@ -53,48 +79,101 @@ export function SettingsProviderAccountsRouteScreen() {
         contentInsetAdjustmentBehavior="automatic"
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
+        refreshControl={
+          selectedTargets.length > 0 ? (
+            <RefreshControl refreshing={refreshing} onRefresh={() => void refresh()} />
+          ) : undefined
+        }
       >
         {selectedTargets.length === 0 ? (
           <Text className="text-foreground-muted">
             <T>Select a connected environment.</T>
           </Text>
         ) : (
-          selectedTargets.map((environment) => (
-            <SettingsSection key={environment.environmentId} title={environment.label}>
-              {!permittedEnvironments.has(environment.environmentId) ? (
-                <View className="gap-1 p-4">
-                  <Text className="text-base text-foreground">
-                    <T>Limited permissions</T>
-                  </Text>
-                  <Text className="text-sm text-foreground-muted">
-                    {gt(
-                      "This session can view {environment}''s providers but can't change their settings.",
-                      { environment: environment.label },
-                    )}
-                  </Text>
-                </View>
-              ) : (
-                <EnvironmentProviders
-                  environment={environment}
-                  providers={managedProviders(environment, providersByEnvironment)}
-                />
-              )}
-            </SettingsSection>
-          ))
+          selectedTargets.map((environment) => {
+            const providers = managedProviders(environment, providersByEnvironment);
+            const canManage = permittedEnvironments.has(environment.environmentId);
+            return (
+              <SettingsSection key={environment.environmentId} title={environment.label}>
+                {!canManage ? (
+                  <ReadOnlyEnvironmentProviders
+                    environment={environment}
+                    providers={providers}
+                    now={now}
+                  />
+                ) : (
+                  <EnvironmentProviders environment={environment} providers={providers} now={now} />
+                )}
+              </SettingsSection>
+            );
+          })
         )}
       </ScreenScrollView>
     </SettingsScreen>
   );
 }
 
-function EnvironmentProviders({
+function driverInstanceCounts(
+  providers: ReadonlyArray<ServerProvider>,
+): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  for (const provider of providers) {
+    counts.set(provider.driver, (counts.get(provider.driver) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function ReadOnlyEnvironmentProviders({
   environment,
   providers,
+  now,
 }: {
   readonly environment: SettingsTarget;
   readonly providers: ReadonlyArray<ServerProvider>;
+  readonly now: number;
 }) {
-  const accounts = providers.filter(canManageProvider);
+  const gt = useGT();
+  const quotaAccounts = providers.filter((provider) => isMultiAccountQuotaDriver(provider.driver));
+  const counts = driverInstanceCounts(quotaAccounts);
+  return (
+    <>
+      <View className="gap-1 p-4">
+        <Text className="text-base text-foreground">
+          <T>Limited permissions</T>
+        </Text>
+        <Text className="text-sm text-foreground-muted">
+          {gt("This session can view {environment}''s providers but can't change their settings.", {
+            environment: environment.label,
+          })}
+        </Text>
+      </View>
+      {quotaAccounts.map((provider) => (
+        <ReadOnlyProviderAccount
+          key={provider.instanceId}
+          provider={provider}
+          serverConfig={environment.serverConfig}
+          showInstanceBadge={(counts.get(provider.driver) ?? 0) > 1}
+          now={now}
+        />
+      ))}
+    </>
+  );
+}
+
+function EnvironmentProviders({
+  environment,
+  providers,
+  now,
+}: {
+  readonly environment: SettingsTarget;
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly now: number;
+}) {
+  const gt = useGT();
+  const accounts = providers.filter(
+    (provider) => canManageProvider(provider) || isMultiAccountQuotaDriver(provider.driver),
+  );
+  const counts = driverInstanceCounts(accounts);
   // Claude has no in-app sign-in; each account is its own instance on a signed-in config folder.
   const claudeAccounts = providers.filter(
     (provider) => provider.driver === CLAUDE_DRIVER && !canManageProvider(provider),
@@ -103,6 +182,31 @@ function EnvironmentProviders({
     environment.serverConfig.managedPolicy,
     CLAUDE_DRIVER,
   );
+  const canGuideCodex = isManagedDriverAllowed(
+    environment.serverConfig.managedPolicy,
+    CODEX_DRIVER,
+  );
+  const canGuideAntigravity = isManagedDriverAllowed(
+    environment.serverConfig.managedPolicy,
+    ANTIGRAVITY_DRIVER,
+  );
+  const addAccountGuidance =
+    canGuideCodex && canGuideAntigravity
+      ? gt(
+          "To add another {codex} or {antigravity} account, configure it in desktop or web Settings on {environment}. Credentials stay on the host.",
+          { codex: "Codex", antigravity: "Antigravity", environment: environment.label },
+        )
+      : canGuideCodex
+        ? gt(
+            "To add another {provider} account, configure it in desktop or web Settings on {environment}. Credentials stay on the host.",
+            { provider: "Codex", environment: environment.label },
+          )
+        : canGuideAntigravity
+          ? gt(
+              "To add another {provider} account, configure it in desktop or web Settings on {environment}. Credentials stay on the host.",
+              { provider: "Antigravity", environment: environment.label },
+            )
+          : null;
   return (
     <>
       {accounts.map((provider, index) => (
@@ -110,6 +214,8 @@ function EnvironmentProviders({
           key={provider.instanceId}
           environment={environment}
           provider={provider}
+          showInstanceBadge={(counts.get(provider.driver) ?? 0) > 1}
+          now={now}
           divider={index > 0}
         />
       ))}
@@ -117,6 +223,13 @@ function EnvironmentProviders({
         <Text className="p-4 text-foreground-muted">
           <T>Configure a provider with in-app sign-in in web or desktop Settings.</T>
         </Text>
+      ) : null}
+      {addAccountGuidance ? (
+        <View className="border-t border-border-subtle px-4 py-3">
+          <Text textRole="footnote" className="text-foreground-muted">
+            {addAccountGuidance}
+          </Text>
+        </View>
       ) : null}
       {claudeAccounts.map((provider) => (
         <ClaudeAccount key={provider.instanceId} environment={environment} provider={provider} />
@@ -145,10 +258,14 @@ function canManageProvider(provider: ServerProvider) {
 function ProviderAccount({
   environment,
   provider,
+  showInstanceBadge,
+  now,
   divider,
 }: {
   readonly environment: SettingsTarget;
   readonly provider: ServerProvider;
+  readonly showInstanceBadge: boolean;
+  readonly now: number;
   readonly divider: boolean;
 }) {
   const gt = useGT();
@@ -191,6 +308,7 @@ function ProviderAccount({
     !active &&
     !signedIn &&
     (provider.setup?.canAuthenticate === false ||
+      (!provider.setup && isMultiAccountQuotaDriver(provider.driver)) ||
       (provider.driver === "acpRegistry" && state?.methods?.length === 0));
   const url =
     interaction?.type === "browser" || interaction?.type === "deviceCode"
@@ -242,19 +360,25 @@ function ProviderAccount({
       />
     );
   }
-  const name = provider.displayName ?? provider.driver;
+  const name = resolveProviderInstanceDisplayName({
+    instanceId: provider.instanceId,
+    driver: provider.driver,
+    displayName: provider.displayName,
+  });
   const email = signedIn && !active && provider.enabled ? provider.auth.email?.trim() : undefined;
+  const plan = signedIn && !active && provider.enabled ? provider.auth.label?.trim() : undefined;
   const methods = state?.methods ?? [];
   // The status line says why a provider that is missing or turned off can't sign in.
   const canSignIn =
     !active &&
     !needsExternalSetup &&
-    provider.setup?.canAuthenticate !== false &&
+    (provider.setup?.canAuthenticate === true ||
+      (provider.driver === "acpRegistry" && provider.setup?.canAuthenticate !== false)) &&
     provider.enabled &&
     provider.installed;
   const signInDisabled = disabled || state === null;
   const canSignOut =
-    !active && signedIn && (provider.auth.canLogout ?? provider.setup?.canAuthenticate);
+    !active && signedIn && Boolean(provider.auth.canLogout ?? provider.setup?.canAuthenticate);
   const showCallback =
     Boolean(url) && (interaction?.type === "browser" ? interaction.acceptsCallback : !interaction);
   const usesCredentials =
@@ -436,9 +560,24 @@ function ProviderAccount({
             : "min-h-16 flex-row items-center gap-3 px-4 py-3"
         }
       >
-        <ProviderAccountSummary key={email} name={name} status={status} email={email} />
+        <ProviderAccountSummary
+          key={email}
+          provider={provider}
+          name={name}
+          status={status}
+          plan={plan}
+          email={email}
+          showInstanceBadge={showInstanceBadge}
+        />
         {trailing}
       </View>
+      {isMultiAccountQuotaDriver(provider.driver) && provider.enabled ? (
+        <ProviderAccountQuota
+          provider={provider}
+          serverConfig={environment.serverConfig}
+          now={now}
+        />
+      ) : null}
       {interaction?.type === "deviceCode" ||
       interaction?.type === "terminal" ||
       interaction?.type === "credentials" ||
@@ -541,33 +680,233 @@ function ProviderAccount({
   );
 }
 
+function ReadOnlyProviderAccount({
+  provider,
+  serverConfig,
+  showInstanceBadge,
+  now,
+}: {
+  readonly provider: ServerProvider;
+  readonly serverConfig: Pick<ServerConfig, "settings">;
+  readonly showInstanceBadge: boolean;
+  readonly now: number;
+}) {
+  const gt = useGT();
+  const name = resolveProviderInstanceDisplayName({
+    instanceId: provider.instanceId,
+    driver: provider.driver,
+    displayName: provider.displayName,
+  });
+  const signedIn = provider.auth.status === "authenticated";
+  const status = !provider.enabled
+    ? gt("Turned off")
+    : signedIn
+      ? gt("Signed in")
+      : !provider.installed
+        ? gt("Not installed")
+        : gt("Not signed in");
+  const email = signedIn && provider.enabled ? provider.auth.email?.trim() : undefined;
+  const plan = signedIn && provider.enabled ? provider.auth.label?.trim() : undefined;
+  return (
+    <View className="border-t border-border-subtle">
+      <View className="min-h-16 flex-row items-center gap-3 px-4 py-3">
+        <ProviderAccountSummary
+          key={email}
+          provider={provider}
+          name={name}
+          status={status}
+          plan={plan}
+          email={email}
+          showInstanceBadge={showInstanceBadge}
+        />
+      </View>
+      {provider.enabled ? (
+        <ProviderAccountQuota provider={provider} serverConfig={serverConfig} now={now} />
+      ) : null}
+    </View>
+  );
+}
+
+function ProviderAccountQuotaWindowRow({
+  window,
+  color,
+  now,
+}: {
+  readonly window: ServerProviderUsageWindow;
+  readonly color: string | null;
+  readonly now: number;
+}) {
+  const messages = useMessages();
+  const remaining = remainingPercent(window);
+  const resetsIn = formatResetsIn(window, now, messages, "full");
+  return (
+    <View className="gap-1">
+      <View className="flex-row items-baseline justify-between gap-2">
+        <Text className="text-xs text-foreground-muted">{window.label}</Text>
+        <View className="flex-row items-baseline gap-2">
+          {resetsIn ? (
+            <Text className="text-2xs tabular-nums text-foreground-tertiary">{resetsIn}</Text>
+          ) : null}
+          <Text className="text-xs font-t3-medium tabular-nums text-foreground">
+            <T>
+              <Var>{remaining}</Var>% left
+            </T>
+          </Text>
+        </View>
+      </View>
+      <View className="h-1.5 flex-row overflow-hidden rounded-full bg-subtle">
+        <View
+          className={
+            remaining <= 10
+              ? "h-full rounded-full bg-red-500"
+              : remaining <= 30
+                ? "h-full rounded-full bg-amber-500"
+                : "h-full rounded-full bg-foreground"
+          }
+          style={[{ flex: remaining }, remaining > 30 && color ? { backgroundColor: color } : null]}
+        />
+        <View style={{ flex: 100 - remaining }} />
+      </View>
+    </View>
+  );
+}
+
+function ProviderAccountQuota({
+  provider,
+  serverConfig,
+  now,
+}: {
+  readonly provider: ServerProvider;
+  readonly serverConfig: Pick<ServerConfig, "settings">;
+  readonly now: number;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const colors = useProviderColors();
+  const kind = usageProviderKind(provider.driver);
+  const color = normalizeProviderAccentColor(provider.accentColor) ?? (kind ? colors[kind] : null);
+  const windows = resolveAccountUsageWindows(provider, undefined, now);
+  const metered = isMeteredBillingProvider(provider, serverConfig);
+  const externalUsage = provider.usageLimits?.externalUsage;
+
+  if (windows.length > 0) {
+    return (
+      <View className="gap-2 px-4 pb-3">
+        {windows.map((window) => (
+          <ProviderAccountQuotaWindowRow key={window.id} window={window} color={color} now={now} />
+        ))}
+      </View>
+    );
+  }
+  if (metered) {
+    return (
+      <View className="px-4 pb-3">
+        <Text textRole="footnote" className="text-foreground-muted">
+          {gt("Pay-as-you-go billing · no subscription quota windows")}
+        </Text>
+      </View>
+    );
+  }
+  if (externalUsage && provider.auth.status === "authenticated") {
+    return (
+      <View className="flex-row items-center justify-between gap-2 px-4 pb-3">
+        <Text textRole="footnote" className="shrink text-foreground-muted">
+          {provider.usageLimits?.unavailable?.message ?? gt("Usage limits are managed externally.")}
+        </Text>
+        <Pressable
+          accessibilityRole="link"
+          className="min-h-8 justify-center active:opacity-70"
+          onPress={() => void tryOpenExternalUrl(externalUsage.url)}
+        >
+          <Text className="text-xs font-t3-medium text-primary">
+            <T>Manage usage</T>
+          </Text>
+        </Pressable>
+      </View>
+    );
+  }
+  if (
+    provider.usageLimits &&
+    !(
+      provider.usageLimits.unavailable?.reason === "unsupported" &&
+      !provider.usageLimits.unavailable.message
+    )
+  ) {
+    const notice = limitsNotice(provider.usageLimits, messages);
+    if (notice) {
+      return (
+        <View className="px-4 pb-3">
+          <Text textRole="footnote" className="text-foreground-muted">
+            {notice}
+          </Text>
+        </View>
+      );
+    }
+  }
+  return null;
+}
+
 function ProviderAccountSummary({
+  provider,
   name,
   status,
+  plan,
   email,
+  showInstanceBadge,
 }: {
+  readonly provider: ServerProvider;
   readonly name: string;
   readonly status: string | null | undefined;
+  readonly plan: string | undefined;
   readonly email: string | undefined;
+  readonly showInstanceBadge: boolean;
 }) {
   const gt = useGT();
   const [revealed, setRevealed] = useState(false);
+  const showIcon = showInstanceBadge || isMultiAccountQuotaDriver(provider.driver);
+  const icon = showIcon ? (
+    showInstanceBadge ? (
+      <ProviderInstanceIcon
+        provider={provider.driver}
+        iconUrl={provider.iconUrl}
+        displayName={name}
+        accentColor={provider.accentColor}
+        showBadge
+        size={18}
+      />
+    ) : (
+      <ProviderIcon provider={provider.driver} iconUrl={provider.iconUrl} size={18} />
+    )
+  ) : null;
+  const detailParts = [status, plan, email ? (revealed ? email : "••••••@••••••") : null].filter(
+    Boolean,
+  );
+  const detailText = detailParts.join(" · ");
   const content = (
-    <>
-      <Text textRole="body" className="text-foreground" numberOfLines={1}>
-        {name}
-      </Text>
-      <Text accessibilityLiveRegion="polite" textRole="footnote" className="text-foreground-muted">
-        {email ? `${status} · ${revealed ? email : "••••••@••••••"}` : status}
-      </Text>
-    </>
+    <View className="flex-row items-center gap-2.5">
+      {icon ? <View className="shrink-0">{icon}</View> : null}
+      <View className="min-w-0 flex-1 gap-0.5">
+        <Text textRole="body" className="text-foreground" numberOfLines={1}>
+          {name}
+        </Text>
+        {detailText ? (
+          <Text
+            accessibilityLiveRegion="polite"
+            textRole="footnote"
+            className="text-foreground-muted"
+          >
+            {detailText}
+          </Text>
+        ) : null}
+      </View>
+    </View>
   );
   if (!email) {
     return (
       <View
         accessible
-        accessibilityLabel={[name, status].filter(Boolean).join(", ")}
-        className="min-w-0 shrink grow gap-0.5"
+        accessibilityLabel={[name, status, plan].filter(Boolean).join(", ")}
+        className="min-w-0 shrink grow"
       >
         {content}
       </View>
@@ -576,10 +915,10 @@ function ProviderAccountSummary({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={[name, status, revealed ? email : null].filter(Boolean).join(", ")}
+      accessibilityLabel={[name, status, plan, revealed ? email : null].filter(Boolean).join(", ")}
       accessibilityHint={revealed ? gt("Hides the account email") : gt("Reveals the account email")}
       onPress={() => setRevealed((value) => !value)}
-      className="min-w-0 shrink grow gap-0.5"
+      className="min-w-0 shrink grow"
     >
       {content}
     </Pressable>

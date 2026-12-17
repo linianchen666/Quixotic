@@ -145,6 +145,10 @@ interface AddProviderInstanceDialogProps {
   readonly onCreated?: (instanceId: ProviderInstanceId, driver: ProviderDriverKind) => void;
   /** Opens with "Show more" expanded, so the ACP Registry search is in view. */
   readonly showMoreProviders?: boolean;
+  readonly initialDriver?: ProviderDriverKind | undefined;
+  readonly initialWizardStep?: number | undefined;
+  readonly initialConfig?: Record<string, unknown> | undefined;
+  readonly initialLabel?: string | undefined;
 }
 
 export function AddProviderInstanceDialog({
@@ -154,6 +158,10 @@ export function AddProviderInstanceDialog({
   onOpenChange,
   onCreated,
   showMoreProviders: initialShowMoreProviders = false,
+  initialDriver,
+  initialWizardStep,
+  initialConfig,
+  initialLabel,
 }: AddProviderInstanceDialogProps) {
   const gt = useGT();
   const m = useMessages();
@@ -162,7 +170,6 @@ export function AddProviderInstanceDialog({
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
 
-  const [wizardStep, setWizardStep] = useState(0);
   const [addingChatGptAccount, setAddingChatGptAccount] = useState(false);
   // Drivers the administrator's policy leaves out are not offered at all.
   const managedPolicy = useManagedPolicy(environmentId);
@@ -173,13 +180,34 @@ export function AddProviderInstanceDialog({
     isManagedDriverAllowed(managedPolicy, option.driverKind),
   );
   const acpRegistryAllowed = isManagedDriverAllowed(managedPolicy, ACP_REGISTRY_DRIVER_KIND);
+  const resolvedInitialDriver =
+    initialDriver !== undefined && isManagedDriverAllowed(managedPolicy, initialDriver)
+      ? initialDriver
+      : undefined;
+  const [wizardStep, setWizardStep] = useState(() =>
+    resolvedInitialDriver !== undefined &&
+    resolvedInitialDriver !== ACP_REGISTRY_DRIVER_KIND &&
+    initialWizardStep !== undefined
+      ? Math.max(0, Math.min(ADD_PROVIDER_WIZARD_STEPS.length - 1, initialWizardStep))
+      : 0,
+  );
   const [driver, setDriver] = useState<ProviderDriverKind>(
     () =>
+      resolvedInitialDriver ??
       (featuredDriverOptions[0] ?? moreDriverOptions[0])?.driverKind ??
       (acpRegistryAllowed ? ACP_REGISTRY_DRIVER_KIND : DEFAULT_DRIVER_KIND),
   );
   const [identityByDriver, setIdentityByDriver] = useState<Record<string, ProviderIdentityDraft>>(
-    {},
+    () =>
+      resolvedInitialDriver !== undefined && initialLabel?.trim()
+        ? {
+            [resolvedInitialDriver]: {
+              label: initialLabel.trim(),
+              accentColor: "",
+              instanceIdOverride: null,
+            },
+          }
+        : {},
   );
   const [selectedAcp, setSelectedAcp] = useState<AcpRegistrySearchAgent | null>(null);
   const [localEnvironment, setLocalEnvironment] = useState<
@@ -187,7 +215,14 @@ export function AddProviderInstanceDialog({
   >([]);
   const [isManualAcpConfiguration, setIsManualAcpConfiguration] = useState(false);
   const [showMoreProviders, setShowMoreProviders] = useState(initialShowMoreProviders);
-  const [configByDriver, setConfigByDriver] = useState<Record<string, Record<string, unknown>>>({});
+  const [configByDriver, setConfigByDriver] = useState<Record<string, Record<string, unknown>>>(
+    () =>
+      resolvedInitialDriver !== undefined &&
+      initialConfig !== undefined &&
+      Object.keys(initialConfig).length > 0
+        ? { [resolvedInitialDriver]: initialConfig }
+        : {},
+  );
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [createdInstanceId, setCreatedInstanceId] = useState<ProviderInstanceId | null>(null);

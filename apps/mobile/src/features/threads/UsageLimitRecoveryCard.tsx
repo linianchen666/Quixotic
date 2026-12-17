@@ -1,9 +1,15 @@
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import type { HandoffEndpoints } from "@t3tools/client-runtime/handoff";
+import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import { AsyncResult } from "effect/reactivity";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { limitRecoveryOwnsSnooze } from "@t3tools/client-runtime/state/thread-execution";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ModelSelection,
+  ServerConfig as T3ServerConfig,
+} from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_USAGE_URL,
@@ -11,29 +17,58 @@ import {
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
 } from "@t3tools/shared/usageLimits";
 import * as Clipboard from "expo-clipboard";
-import { T, useGT } from "gt-react-native";
+import { T, useGT, useMessages } from "gt-react-native";
 import { m } from "../../i18n/messages";
 import { useState } from "react";
 import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
-import { useDeadlinePassed } from "../../lib/clock";
+import * as Dialog from "../../components/ui/Dialog";
+import { useDeadlinePassed, useNowAfter, useNowMinuteMs } from "../../lib/clock";
+import { serverConfigForCwd } from "../../lib/modelOptions";
+import {
+  buildAccountSwitchConfirmation,
+  formatAccountQuotaSummary,
+  resolveSessionAccountSwitchState,
+  type AccountSwitchCandidate,
+} from "../../lib/providerAccountSwitching";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 
 export function UsageLimitRecoveryCard({
   thread,
   environmentId,
+  serverConfig,
+  threadCwd,
+  canOperateThread = true,
+  canSwitchProvider = true,
+  activeThreadBusy = false,
+  queueCount = 0,
+  queuedRunEditing = false,
+  pendingHandoff,
+  onSwitchAccount,
 }: {
   thread: EnvironmentThreadShell;
   environmentId: EnvironmentId;
+  serverConfig?: T3ServerConfig | null;
+  threadCwd?: string | null;
+  canOperateThread?: boolean;
+  canSwitchProvider?: boolean;
+  activeThreadBusy?: boolean;
+  queueCount?: number;
+  queuedRunEditing?: boolean;
+  pendingHandoff?: HandoffEndpoints | null;
+  onSwitchAccount?: (selection: ModelSelection) => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const resetAt = thread.runtime?.usageLimitResetAt ?? null;
+  const now = useNowAfter(resetAt === null ? null : Date.parse(resetAt));
   const canSchedule =
     thread.settledOverride !== "settled" &&
     resetAt !== null &&
@@ -146,6 +181,58 @@ export function UsageLimitRecoveryCard({
             .finally(() => setActionPending(false));
         },
       };
+  const cwdServerConfig = serverConfigForCwd(serverConfig ?? null, threadCwd ?? null);
+  const currentSelection = thread.modelSelection ?? null;
+  const accountSwitchState =
+    onSwitchAccount && !queuedRunEditing && currentSelection !== null
+      ? resolveSessionAccountSwitchState({
+          serverConfig: cwdServerConfig,
+          currentSelection,
+          projectId: thread.projectId ?? null,
+          lockedProviderInstanceId: canSwitchProvider ? undefined : currentSelection.instanceId,
+          canOperate: canOperateThread,
+          now,
+          hasThreadHistory: true,
+        })
+      : null;
+  const stagedAccountName = (() => {
+    if (!pendingHandoff || !cwdServerConfig) return null;
+    const provider = cwdServerConfig.providers.find(
+      (candidate) => candidate.instanceId === pendingHandoff.to.instanceId,
+    );
+    if (!provider) return null;
+    return resolveProviderInstanceDisplayName({
+      instanceId: provider.instanceId,
+      driver: provider.driver,
+      displayName:
+        provider.displayName ??
+        cwdServerConfig.settings?.providerInstances[provider.instanceId]?.displayName,
+    });
+  })();
+  const confirmAccountSwitch = (target: AccountSwitchCandidate, confirmedAt: number) => {
+    if (!accountSwitchState || !target.nextSelection || !onSwitchAccount) return;
+    const nextSelection = target.nextSelection;
+    Dialog.confirm({
+      ...buildAccountSwitchConfirmation(
+        {
+          fromName: accountSwitchState.current.displayName,
+          target,
+          modelLabel: accountSwitchState.modelLabel,
+          serverConfig: cwdServerConfig,
+          activeThreadBusy,
+          queueCount,
+          hasThreadHistory: true,
+          now: confirmedAt,
+        },
+        messages,
+      ),
+      onConfirm: () => {
+        onSwitchAccount(nextSelection);
+        setPickerOpen(false);
+      },
+    });
+  };
+  const showSwitchAction = Boolean(accountSwitchState?.canSwitch);
   return (
     <View
       accessibilityRole={chatGptLimit ? "alert" : undefined}
@@ -185,7 +272,14 @@ export function UsageLimitRecoveryCard({
                     "Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.",
                   )}
         </Text>
-        {chatGptLimit || canSchedule ? (
+        {stagedAccountName ? (
+          <Text className="text-xs text-foreground-muted">
+            {gt("Next message will switch to {account}. Send a message when ready.", {
+              account: stagedAccountName,
+            })}
+          </Text>
+        ) : null}
+        {chatGptLimit || canSchedule || showSwitchAction ? (
           // The margins cancel the 44pt touch height so the links sit 8pt under the text.
           <View className="-mb-3 -mt-2 flex-row flex-wrap gap-x-4">
             {chatGptLimit ? (
@@ -194,6 +288,23 @@ export function UsageLimitRecoveryCard({
                 role={action.role}
                 disabled={actionPending}
                 onPress={action.run}
+              />
+            ) : null}
+            {showSwitchAction && accountSwitchState ? (
+              <RecoveryAction
+                label={
+                  pickerOpen && accountSwitchState.switchableTargets.length > 1
+                    ? gt("Hide accounts")
+                    : gt("Switch account")
+                }
+                disabled={pending || actionPending}
+                onPress={() => {
+                  if (accountSwitchState.switchableTargets.length === 1) {
+                    confirmAccountSwitch(accountSwitchState.switchableTargets[0]!, now);
+                  } else {
+                    setPickerOpen((open) => !open);
+                  }
+                }}
               />
             ) : null}
             {canSchedule ? (
@@ -218,12 +329,87 @@ export function UsageLimitRecoveryCard({
             ) : null}
           </View>
         ) : null}
+        {pickerOpen && accountSwitchState && accountSwitchState.switchableTargets.length > 1 ? (
+          <UsageLimitAccountPicker
+            targets={accountSwitchState.switchableTargets}
+            modelSlug={accountSwitchState.modelSlug}
+            serverConfig={cwdServerConfig}
+            onSelect={confirmAccountSwitch}
+          />
+        ) : null}
         {error ? (
           <Text accessibilityRole="alert" className="text-sm text-destructive">
             {error}
           </Text>
         ) : null}
       </View>
+    </View>
+  );
+}
+
+function UsageLimitAccountPicker(props: {
+  readonly targets: readonly AccountSwitchCandidate[];
+  readonly modelSlug: string;
+  readonly serverConfig: T3ServerConfig | null;
+  readonly onSelect: (target: AccountSwitchCandidate, now: number) => void;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const now = useNowMinuteMs();
+  return (
+    <View className="mt-2 overflow-hidden rounded-lg border border-border-subtle bg-grouped-card">
+      {props.targets.map((target, index) => {
+        const quota = formatAccountQuotaSummary(
+          {
+            provider: target.provider,
+            serverConfig: props.serverConfig,
+            model: props.modelSlug,
+            now,
+          },
+          messages,
+        );
+        return (
+          <Pressable
+            key={target.provider.instanceId}
+            accessibilityRole="button"
+            accessibilityLabel={[
+              gt("Switch to {account}", { account: target.displayName }),
+              quota,
+              target.isMetered ? gt("Pay-as-you-go") : null,
+            ]
+              .filter(Boolean)
+              .join(", ")}
+            onPress={() => props.onSelect(target, now)}
+            className={
+              index > 0
+                ? "min-h-11 gap-0.5 border-t border-border-subtle px-3 py-2 active:bg-subtle"
+                : "min-h-11 gap-0.5 px-3 py-2 active:bg-subtle"
+            }
+          >
+            <View className="flex-row items-center gap-2">
+              <Text className="min-w-0 shrink text-sm font-t3-medium text-foreground">
+                {target.displayName}
+              </Text>
+              {target.isMetered ? (
+                <Text className="text-2xs font-t3-medium text-warning-foreground">
+                  {gt("Pay-as-you-go")}
+                </Text>
+              ) : null}
+            </View>
+            {quota ? (
+              <Text
+                className={
+                  target.exhaustedWindow
+                    ? "text-xs text-warning-foreground"
+                    : "text-xs text-foreground-muted"
+                }
+              >
+                {quota}
+              </Text>
+            ) : null}
+          </Pressable>
+        );
+      })}
     </View>
   );
 }

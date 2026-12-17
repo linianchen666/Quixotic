@@ -317,6 +317,7 @@ import {
 } from "./preparingComposerImages";
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
+import type { AccountSwitcherState } from "./accountSwitcher.logic";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
@@ -529,6 +530,8 @@ export interface ChatComposerProps {
   ) => void;
   onOpenProviderSetup: (instanceId: ProviderInstanceId) => void;
   getModelDisabledReason: (instanceId: ProviderInstanceId, model: string) => string | null;
+  accountSwitcherState?: AccountSwitcherState | undefined;
+  onRequestAccountSwitch?: ((instanceId: ProviderInstanceId) => void) | undefined;
   handleRuntimeModeChange: (mode: RuntimeMode) => void;
 
   focusComposer: () => void;
@@ -621,6 +624,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onProviderModelSelect,
     onOpenProviderSetup,
     getModelDisabledReason,
+    accountSwitcherState,
+    onRequestAccountSwitch,
     handleRuntimeModeChange,
     focusComposer,
     scheduleComposerFocus,
@@ -2761,6 +2766,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onModelPickerOpenChange={setIsComposerModelPickerOpen}
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
+        accountSwitcherState={accountSwitcherState}
+        onRequestAccountSwitch={onRequestAccountSwitch}
       />
     </RuntimeModeLimitsTargetContext>
   );

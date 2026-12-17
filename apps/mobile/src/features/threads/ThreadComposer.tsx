@@ -92,6 +92,13 @@ import {
   isModelSelectionUnavailable,
   serverConfigForCwd,
 } from "../../lib/modelOptions";
+import { useNowMinuteMs } from "../../lib/clock";
+import {
+  buildAccountSwitchConfirmation,
+  formatAccountQuotaSummary,
+  resolveSessionAccountSwitchState,
+} from "../../lib/providerAccountSwitching";
+import { selectThreadModel } from "../../state/thread-model-selection";
 import { useComposerTextRole } from "../settings/appearance/useScaledTextRole";
 import type { RemoteClientConnectionState } from "../../lib/connection";
 import { Menu } from "../../components/ui/Menu";
@@ -600,11 +607,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     onSubmit: (followUp) => void handleSend(followUp),
   });
 
+  const now = useNowMinuteMs();
   const lockedProviderInstanceId = props.canSwitchProvider
     ? undefined
     : currentModelSelection.instanceId;
+  const cwdServerConfig = serverConfigForCwd(props.serverConfig, props.projectCwd);
   const modelOptions = buildModelOptions(
-    serverConfigForCwd(props.serverConfig, props.projectCwd),
+    cwdServerConfig,
     currentModelSelection,
     lockedProviderInstanceId,
     props.selectedThread.projectId,
@@ -615,6 +624,21 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         option.selection.instanceId === currentModelSelection.instanceId &&
         option.selection.model === currentModelSelection.model,
     ) ?? null;
+  const hasThreadHistory =
+    !props.isDraft &&
+    (props.selectedThread.latestRun !== null ||
+      props.selectedThread.latestUserMessageAt !== null ||
+      props.selectedThread.runtime !== null);
+  const accountSwitchState = resolveSessionAccountSwitchState({
+    serverConfig: cwdServerConfig,
+    currentSelection: currentModelSelection,
+    projectId: props.selectedThread.projectId,
+    lockedProviderInstanceId,
+    canOperate:
+      props.canOperateThread && !props.isDraft && queuedEdit === null && !isSubmissionLocked,
+    now,
+    hasThreadHistory,
+  });
   const openSettings = () => {
     settingsSheetPresentation.open();
   };
@@ -686,20 +710,97 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     </>
   ) : null;
 
+  const modelControlButton = (
+    <ComposerModelControl
+      size={usesLargeControls ? "large" : "regular"}
+      modelOption={currentModelOption}
+      selection={currentModelSelection}
+      provider={selectedProviderStatus?.driver}
+      reportedSelection={props.reportedModelSelection}
+      prompt={draftMessage}
+      surfaceColor={composerPanel}
+      iconOnly={!compactEditor.isExpanded}
+      onPress={openSettings}
+    />
+  );
+
   const modelControl = (
     // Only the expanded label can truncate; shrinking the icon-only control clips the icon.
     <View className={compactEditor.isExpanded ? "min-w-0 shrink" : "shrink-0"}>
-      <ComposerModelControl
-        size={usesLargeControls ? "large" : "regular"}
-        modelOption={currentModelOption}
-        selection={currentModelSelection}
-        provider={selectedProviderStatus?.driver}
-        reportedSelection={props.reportedModelSelection}
-        prompt={draftMessage}
-        surfaceColor={composerPanel}
-        iconOnly={!compactEditor.isExpanded}
-        onPress={openSettings}
-      />
+      {accountSwitchState?.canSwitch ? (
+        <Menu
+          accessibilityLabel={gt("Switch {provider} account", {
+            provider: accountSwitchState.driverLabel,
+          })}
+          title={gt("Switch {provider} account", {
+            provider: accountSwitchState.driverLabel,
+          })}
+          shouldOpenOnLongPress
+          actions={accountSwitchState.candidates.map((candidate) => {
+            const quota = formatAccountQuotaSummary(
+              {
+                provider: candidate.provider,
+                serverConfig: cwdServerConfig,
+                model: accountSwitchState.modelSlug,
+                now,
+              },
+              messages,
+            );
+            const subtitle = [
+              quota,
+              candidate.isMetered &&
+              (candidate.windows.length > 0 || candidate.exhaustedWindow !== undefined)
+                ? gt("Pay-as-you-go")
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            return {
+              id: candidate.provider.instanceId,
+              title: candidate.displayName,
+              ...(subtitle ? { subtitle } : {}),
+              state: candidate.isCurrent ? ("on" as const) : ("off" as const),
+            };
+          })}
+          onPressAction={({ nativeEvent }) => {
+            const target = accountSwitchState.switchableTargets.find(
+              (candidate) => candidate.provider.instanceId === nativeEvent.event,
+            );
+            if (!target?.nextSelection) return;
+            const nextSelection = target.nextSelection;
+            const confirmation = buildAccountSwitchConfirmation(
+              {
+                fromName: accountSwitchState.current.displayName,
+                target,
+                modelLabel: accountSwitchState.modelLabel,
+                serverConfig: cwdServerConfig,
+                activeThreadBusy: props.activeThreadBusy,
+                queueCount: props.queueCount,
+                hasThreadHistory,
+                now,
+              },
+              messages,
+            );
+            Dialog.confirm({
+              ...confirmation,
+              onConfirm: () => {
+                selectThreadModel(
+                  {
+                    environmentId: props.environmentId,
+                    threadId: props.selectedThread.id,
+                    draftKey: composerDraftKey,
+                  },
+                  nextSelection,
+                );
+              },
+            });
+          }}
+        >
+          {modelControlButton}
+        </Menu>
+      ) : (
+        modelControlButton
+      )}
     </View>
   );
 
