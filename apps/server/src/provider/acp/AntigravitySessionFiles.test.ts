@@ -11,6 +11,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 
 import {
+  antigravitySessionBelongsToOtherWorkspace,
   removeAntigravitySessionFiles,
   retireAntigravityRuntimeTempDirs,
 } from "./AntigravitySessionFiles.ts";
@@ -219,6 +220,134 @@ it.layer(NodeServices.layer)("removeAntigravitySessionFiles", (it) => {
         expect(yield* fs.exists(`${wrongId.base}.db`)).toBe(true);
         expect(yield* fs.exists(`${corrupt.base}.db`)).toBe(true);
       }),
+  );
+});
+
+it.layer(NodeServices.layer)("antigravitySessionBelongsToOtherWorkspace", (it) => {
+  it.effect("is true only when cwd is none of the session's recorded workspaces", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const checkout = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-checkout-" });
+      const worktree = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-worktree-" });
+      const attachmentsDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-attachments-" });
+      const fixture = yield* makeNativeSessionFixture({
+        workspacePaths: [checkout, attachmentsDir],
+      });
+      const belongsElsewhere = (cwd: string) =>
+        antigravitySessionBelongsToOtherWorkspace({
+          profileDirectory: fixture.profileDirectory,
+          sessionId: fixture.sessionId,
+          cwd,
+        });
+
+      expect(yield* belongsElsewhere(checkout)).toBe(false);
+      expect(yield* belongsElsewhere(worktree)).toBe(true);
+    }),
+  );
+
+  it.effect("returns false when metadata is missing, corrupt, or non-native", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const worktree = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-worktree-" });
+      const emptyProfile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-empty-" });
+      const wrongId = yield* makeNativeSessionFixture({
+        workspacePaths: [emptyProfile],
+        metadataSessionId: OTHER_SESSION_ID,
+      });
+      const corrupt = yield* makeNativeSessionFixture({
+        workspacePaths: [emptyProfile],
+        corruptBlob: true,
+      });
+      const emptyMetaProfile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-meta-" });
+      const conversations = path.join(emptyMetaProfile, "antigravity-acp", "conversations");
+      yield* fs.makeDirectory(conversations, { recursive: true });
+      yield* fs.writeFileString(path.join(conversations, `${SESSION_ID}.meta`), "{not json");
+      yield* fs.writeFileString(
+        path.join(conversations, `${OTHER_SESSION_ID}.meta`),
+        JSON.stringify({ cwd: "" }),
+      );
+
+      expect(
+        yield* antigravitySessionBelongsToOtherWorkspace({
+          profileDirectory: emptyProfile,
+          sessionId: SESSION_ID,
+          cwd: worktree,
+        }),
+      ).toBe(false);
+      expect(
+        yield* antigravitySessionBelongsToOtherWorkspace({
+          profileDirectory: wrongId.profileDirectory,
+          sessionId: wrongId.sessionId,
+          cwd: worktree,
+        }),
+      ).toBe(false);
+      expect(
+        yield* antigravitySessionBelongsToOtherWorkspace({
+          profileDirectory: corrupt.profileDirectory,
+          sessionId: corrupt.sessionId,
+          cwd: worktree,
+        }),
+      ).toBe(false);
+      expect(
+        yield* antigravitySessionBelongsToOtherWorkspace({
+          profileDirectory: emptyMetaProfile,
+          sessionId: SESSION_ID,
+          cwd: worktree,
+        }),
+      ).toBe(false);
+      expect(
+        yield* antigravitySessionBelongsToOtherWorkspace({
+          profileDirectory: emptyMetaProfile,
+          sessionId: OTHER_SESSION_ID,
+          cwd: worktree,
+        }),
+      ).toBe(false);
+      expect(
+        yield* antigravitySessionBelongsToOtherWorkspace({
+          profileDirectory: wrongId.profileDirectory,
+          sessionId: "not-a-uuid",
+          cwd: worktree,
+        }),
+      ).toBe(false);
+    }),
+  );
+
+  it.effect("matches symlinked checkouts against legacy .meta sidecars", () =>
+    Effect.gen(function* () {
+      if (!symlinksSupported) return;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-meta-symlink-" });
+      const targetCheckout = path.join(parent, "real-checkout");
+      const linkCheckout = path.join(parent, "link-checkout");
+      const worktree = path.join(parent, "worktree");
+      yield* fs.makeDirectory(targetCheckout, { recursive: true });
+      yield* fs.makeDirectory(worktree, { recursive: true });
+      yield* fs.symlink(targetCheckout, linkCheckout);
+      const profileDirectory = path.join(parent, "profile");
+      const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+      yield* fs.makeDirectory(conversations, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(conversations, `${SESSION_ID}.meta`),
+        JSON.stringify({ cwd: yield* fs.realPath(targetCheckout) }),
+      );
+
+      expect(
+        yield* antigravitySessionBelongsToOtherWorkspace({
+          profileDirectory,
+          sessionId: SESSION_ID,
+          cwd: linkCheckout,
+        }),
+      ).toBe(false);
+      expect(
+        yield* antigravitySessionBelongsToOtherWorkspace({
+          profileDirectory,
+          sessionId: SESSION_ID,
+          cwd: worktree,
+        }),
+      ).toBe(true);
+    }),
   );
 });
 

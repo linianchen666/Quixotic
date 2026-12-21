@@ -4,6 +4,7 @@ import {
   AuthTokenExchangeGrantType,
   AuthEnvironmentBootstrapTokenType,
   AuthAccessTokenType,
+  AuthStandardClientScopes,
   EnvironmentHttpApi,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
@@ -74,19 +75,23 @@ const postJson = (path: string, body: unknown, headers?: Readonly<Record<string,
     body: encodeJson(body),
   });
 
+const makeRequestContext = (random: SecureRandom.SecureRandom["Service"]) => {
+  const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
+    get: () => Effect.succeedNone,
+    set: () => Effect.void,
+    create: () => Effect.void,
+    getOrCreateRandom: () => Effect.die("Not used by these routes."),
+    remove: () => Effect.void,
+  });
+  return Context.make(SecureRandom.SecureRandom, random).pipe(
+    Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
+  );
+};
+
 it.effect("sets the selected browser session cookies through the HTTP route", () =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
-    const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
-      get: () => Effect.succeedNone,
-      set: () => Effect.void,
-      create: () => Effect.void,
-      getOrCreateRandom: () => Effect.die("Not used by these routes."),
-      remove: () => Effect.void,
-    });
-    const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
-      Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
-    );
+    const requestContext = makeRequestContext(random);
     return yield* Effect.acquireUseRelease(
       Effect.sync(
         () =>
@@ -176,16 +181,7 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
 it.effect.each(["DPoP", "dpop"])("challenges a refused %s request with DPoP", (scheme) =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
-    const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
-      get: () => Effect.succeedNone,
-      set: () => Effect.void,
-      create: () => Effect.void,
-      getOrCreateRandom: () => Effect.die("Not used by these routes."),
-      remove: () => Effect.void,
-    });
-    const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
-      Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
-    );
+    const requestContext = makeRequestContext(random);
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
       (environment) =>
@@ -264,4 +260,73 @@ it.live("checks token-endpoint DPoP proofs without writing replay state", () =>
       (environment) => Effect.promise(() => environment.dispose()),
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+// The web handler runs on its own runtime, so session deadlines need wall-clock time.
+it.live("rejects /api/auth/pairing-token with 401 when the caller is revoked after auth", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const authContext = yield* Layer.build(layerEnvironmentAuth);
+      const realAuth = Context.get(authContext, EnvironmentAuth.EnvironmentAuth);
+      const caller = yield* realAuth.issueSession({
+        scopes: AuthStandardClientScopes,
+        label: "Revoked-in-flight",
+      });
+      let revokedAfterAuth = false;
+      const revokedAfterAuthLayer = Layer.succeed(EnvironmentAuth.EnvironmentAuth, {
+        ...realAuth,
+        authenticateHttpRequest: (request) =>
+          realAuth.authenticateHttpRequest(request).pipe(
+            Effect.tap((session) =>
+              session.sessionId === caller.sessionId
+                ? realAuth.revokeSession(session.sessionId).pipe(
+                    Effect.tap(() => Effect.sync(() => (revokedAfterAuth = true))),
+                    Effect.orDie,
+                  )
+                : Effect.void,
+            ),
+          ),
+      });
+      const routesLayer = HttpApiBuilder.layer(AuthTestApi).pipe(
+        Layer.provide(AuthHttp.layer),
+        Layer.provide(AuthHttp.layerAuthenticatedAuth),
+        Layer.provideMerge(revokedAfterAuthLayer),
+        Layer.provideMerge(Layer.succeedContext(authContext)),
+        Layer.provide(layerConfig),
+        Layer.provideMerge(
+          HttpPlatform.layer.pipe(
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Layer.provideMerge(Etag.layerWeak),
+          ),
+        ),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
+      const random = yield* SecureRandom.SecureRandom;
+      const requestContext = makeRequestContext(random);
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() => HttpRouter.toWebHandler(routesLayer, { disableLogger: true })),
+        (environment) =>
+          Effect.gen(function* () {
+            const response = yield* Effect.promise(() =>
+              environment.handler(
+                postJson(
+                  "/api/auth/pairing-token",
+                  { label: "should-not-mint" },
+                  { authorization: `Bearer ${caller.token}` },
+                ),
+                requestContext,
+              ),
+            );
+            expect(revokedAfterAuth).toBe(true);
+            expect(response.status).toBe(401);
+            expect(yield* Effect.promise(() => response.json())).toMatchObject({
+              code: "auth_invalid",
+              reason: "invalid_credential",
+            });
+            expect(yield* realAuth.listPairingLinks()).toEqual([]);
+          }),
+        (environment) => Effect.promise(() => environment.dispose()),
+      );
+    }),
+  ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

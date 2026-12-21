@@ -386,6 +386,91 @@ it.effect("keeps an anchor that a row appended during the pass borrows from", ()
   ).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("an interrupted multi-page prune leaves no dangling prompt references", () =>
+  Effect.gen(function* () {
+    const sink = yield* EventSink.EventSinkV2;
+    const eventStore = yield* EventStore.EventStoreV2;
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:prune-interrupted-pages");
+
+    yield* sink.write({ events: [threadCreated(makeThread(threadId, now), now)] });
+    yield* sink.write({ events: subagentEvents(threadId, now, 0, "anchor") });
+    // Separate the anchor from the borrower by more than one 50-row prune page.
+    yield* sink.write({
+      events: Array.from({ length: 50 }, (_, index) =>
+        itemEvent(threadId, now, itemSpecs[0], 0, `event:prune-pages:filler:${index}`),
+      ),
+    });
+    yield* sink.write({ events: subagentEvents(threadId, now, 0, "borrower") });
+    // One newer row makes the borrower prunable rather than the retained stream head.
+    yield* sink.write({
+      events: [itemEvent(threadId, now, itemSpecs[1], 0, "event:prune-pages:head")],
+    });
+
+    const countEvents = sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count FROM orchestration_events WHERE stream_id = ${threadId}
+    `.pipe(Effect.map((rows) => rows[0]?.count ?? 0));
+    const initialCount = yield* countEvents;
+    const borrowedBefore = yield* sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count
+      FROM orchestration_events
+      WHERE stream_id = ${threadId}
+        AND json_type(payload_json, '$.promptSequence') = 'integer'
+    `;
+    assert.equal(borrowedBefore[0]?.count, 2);
+
+    yield* maintenance.pruneEventStore();
+    yield* TestClock.adjust("1 day");
+
+    const exit = yield* maintenance
+      .pruneEventStore(
+        Effect.gen(function* () {
+          if ((yield* countEvents.pipe(Effect.orDie)) < initialCount) {
+            return yield* Effect.die("interrupted");
+          }
+        }),
+      )
+      .pipe(Effect.exit);
+    assert.isTrue(exit._tag === "Failure");
+
+    const remainingCount = yield* countEvents;
+    assert.isBelow(remainingCount, initialCount);
+    assert.isAbove(remainingCount, 2);
+
+    const dangling = yield* sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count
+      FROM orchestration_events AS borrower
+      WHERE borrower.stream_id = ${threadId}
+        AND borrower.event_type IN ('subagent.updated', 'turn-item.updated')
+        AND json_type(borrower.payload_json, '$.promptSequence') = 'integer'
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_events AS anchor
+          WHERE anchor.sequence = json_extract(borrower.payload_json, '$.promptSequence')
+        )
+    `;
+    assert.equal(dangling[0]?.count, 0);
+
+    const stream = yield* eventStore.read({ threadId }).pipe(Stream.runCollect);
+    const prompts = Array.from(stream, (stored) =>
+      stored.event.type === "subagent.updated"
+        ? stored.event.payload.prompt
+        : stored.event.type === "turn-item.updated" && stored.event.payload.type === "subagent"
+          ? stored.event.payload.prompt
+          : null,
+    ).filter((prompt) => prompt !== null);
+    assert.deepEqual(prompts, ["Review prompt A. ".repeat(40), "Review prompt A. ".repeat(40)]);
+
+    // Resuming finishes pruning the remaining older page cleanly.
+    assert.isAbove((yield* maintenance.pruneEventStore()).deletedEventCount, 0);
+    assert.deepEqual(yield* remainingEventIds(threadId), [
+      "event:turn-item-compaction:thread",
+      "event:prune-pages:head",
+    ]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
 function messageUpdated(threadId: ThreadId, now: DateTime.Utc, text: string) {
   return {
     id: EventId.make(`event:purge:${threadId}:message`),

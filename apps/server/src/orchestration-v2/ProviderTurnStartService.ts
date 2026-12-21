@@ -1,5 +1,6 @@
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
@@ -17,6 +18,7 @@ import {
   type OrchestrationV2RunAttempt,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  type ProjectTrackedFolder,
   isDeliveredProviderTurn,
   parseGoalCommand,
   RunId,
@@ -42,7 +44,8 @@ import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
 } from "./Adapters/ClaudeAdapterV2.ts";
-import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import { withTurnStartLeases, withTurnStartReservation } from "../workspace/workspaceLease.ts";
+import { projectFolders } from "../workspace/WorkspaceFolders.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
@@ -52,7 +55,7 @@ import {
   makeRestoreMissingWorktree,
   ThreadWorktreeRestore,
 } from "../workspace/restoreMissingWorktree.ts";
-import type * as TaskFolders from "../workspace/TaskFolders.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
@@ -415,8 +418,10 @@ export const layer: Layer.Layer<
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const fileSystem = yield* FileSystem.FileSystem;
+    const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
     const path = yield* Path.Path;
     const projects = yield* ProjectService.ProjectService;
+    const taskFolders = yield* TaskFolders.TaskFolders;
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
@@ -424,6 +429,7 @@ export const layer: Layer.Layer<
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
     const runtimePolicy = yield* RuntimePolicy.RuntimePolicyV2;
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
+    const restoreWorktreeLocks = yield* KeyedLock.make<string>();
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
 
@@ -658,6 +664,7 @@ export const layer: Layer.Layer<
         readonly willRetry?: boolean;
       },
       captureStartingRun: (run: OrchestrationV2Run) => void,
+      sharedPaths: ReadonlySet<string> | undefined,
     ) {
       const { runId, threadId } = input;
       const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
@@ -665,8 +672,33 @@ export const layer: Layer.Layer<
       if (run === undefined) {
         return yield* new ProviderTurnStartError({ runId, cause: `Run ${runId} was not found.` });
       }
-      if (run.status !== "starting") {
+      if (projection.thread.deletedAt != null || run.status !== "starting") {
         return;
+      }
+      const resolvePolicy = runtimePolicy
+        .resolve({
+          thread: projection.thread,
+          modelSelection: run.modelSelection,
+        })
+        .pipe(Effect.result);
+      // A project can gain folders while queued. Check the actual grants before any startup
+      // writes and use that same policy so a removed folder stays revoked.
+      const sharedPolicy = sharedPaths ? yield* resolvePolicy : undefined;
+      if (sharedPaths && sharedPolicy?._tag === "Success") {
+        const { cwd, workspace } = sharedPolicy.success;
+        const policyPaths = workspace?.folders.map((folder) => folder.path) ?? [];
+        if (cwd !== null) policyPaths.push(cwd);
+        if (policyPaths.some((folder) => !sharedPaths.has(folder))) {
+          const currentRun = yield* projectionStore.getRun(threadId, runId);
+          if (
+            currentRun === undefined ||
+            currentRun.status !== "starting" ||
+            currentRun.activeAttemptId !== run.activeAttemptId
+          ) {
+            return;
+          }
+          return { retryCheckout: { thread: projection.thread, policyPaths } };
+        }
       }
       captureStartingRun(run);
       const rootNode = projection.nodes.find((candidate) => candidate.id === run.rootNodeId);
@@ -944,7 +976,14 @@ export const layer: Layer.Layer<
           return;
         }
       }
-      const recreateResult = yield* Effect.result(restoreMissingWorktree(projection.thread));
+      const recreateResult = yield* Effect.result(
+        projection.thread.worktreePath === null
+          ? restoreMissingWorktree(projection.thread)
+          : restoreWorktreeLocks.withLock(
+              path.resolve(projection.thread.worktreePath),
+              restoreMissingWorktree(projection.thread),
+            ),
+      );
       if (recreateResult._tag === "Failure") {
         if (input.willRetry === true) return yield* recreateResult.failure;
         yield* settleStartFailure({
@@ -1034,12 +1073,7 @@ export const layer: Layer.Layer<
       });
       const { isCurrentAttemptInStatus } = runControls;
 
-      const resolvedPolicy = yield* runtimePolicy
-        .resolve({
-          thread: projection.thread,
-          modelSelection: run.modelSelection,
-        })
-        .pipe(Effect.result);
+      const resolvedPolicy = sharedPolicy ?? (yield* resolvePolicy);
       if (resolvedPolicy._tag === "Failure") {
         const error = resolvedPolicy.failure;
         if (error._tag !== "RuntimePolicyAboveCeilingError") return yield* error;
@@ -2710,6 +2744,66 @@ export const layer: Layer.Layer<
       });
     });
 
+    const resolveCheckoutRoot = (folder: string) => {
+      const cwd = path.resolve(folder);
+      return gitWorkflow.repositoryRoot(cwd).pipe(
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterruptsOnly(cause),
+          () => Effect.succeed(null),
+        ),
+        Effect.map((root) => root ?? cwd),
+      );
+    };
+
+    const sharedCheckoutRoots = Effect.fn("ProviderTurnStartService.sharedCheckoutRoots")(
+      function* (
+        project: {
+          readonly workspaceRoot: string;
+          readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder> | undefined;
+        },
+        policyPaths: ReadonlyArray<string>,
+      ) {
+        const trackedFolders = project.trackedFolders ?? [];
+        const folders = yield* projectFolders({
+          workspaceRoot: project.workspaceRoot,
+          trackedFolders,
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.catchCauseIf(
+            (cause) => !Cause.hasInterruptsOnly(cause),
+            () => Effect.succeed(trackedFolders),
+          ),
+        );
+        const paths = new Set([
+          project.workspaceRoot,
+          ...folders.map((folder) => folder.path),
+          ...policyPaths,
+        ]);
+        const roots = yield* Effect.forEach(paths, resolveCheckoutRoot, { concurrency: 8 });
+        return { paths, roots };
+      },
+    );
+
+    const worktreeCheckoutRoots = Effect.fn("ProviderTurnStartService.worktreeCheckoutRoots")(
+      function* (resolvedCwd: string) {
+        const taskFolder = yield* taskFolders.find(resolvedCwd).pipe(
+          Effect.catchCauseIf(
+            (cause) => !Cause.hasInterruptsOnly(cause),
+            () => Effect.succeed(null),
+          ),
+        );
+        const paths = new Set([
+          resolvedCwd,
+          ...(taskFolder === null
+            ? []
+            : taskFolder.repositories.map((repository) => repository.worktreePath)),
+        ]);
+        const repoRoots = yield* Effect.forEach(paths, resolveCheckoutRoot, { concurrency: 8 });
+        return [...new Set([...paths, ...repoRoots])];
+      },
+    );
+
     const startWithWorkspaceLease: ProviderTurnStartServiceV2Shape["start"] = Effect.fn(
       "ProviderTurnStartService.start",
     )(
@@ -2721,30 +2815,44 @@ export const layer: Layer.Layer<
         return yield* Effect.gen(function* () {
           // Storage cleanup removes worktrees under the same lease. Only startup
           // holds it; the provider turn runs after it is released.
-          const { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
-          const cwd =
-            thread.worktreePath ??
-            (yield* projects
-              .getById(thread.projectId, { includeDeleted: true })
-              .pipe(Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot)));
-          // Settling a turn a restart cut off changes what a start reads, so it starts once more.
-          const startSettled = start(input, captureStartingRun).pipe(
-            Effect.filterOrElse(
-              (started) => started !== CUT_TURN_SETTLED,
-              () => start(input, captureStartingRun),
-            ),
-            Effect.map((started) => (started === CUT_TURN_SETTLED ? undefined : started)),
-          );
-          const providerTurn = yield* cwd === undefined
-            ? startSettled
-            : withTurnStartReservation(
-                fileSystem,
-                path,
-                path.resolve(cwd),
-                thread.worktreePath === null
-                  ? startSettled
-                  : withWorkspaceLease(path.resolve(thread.worktreePath), startSettled),
-              );
+          let { thread } = yield* projectionStore.getThreadRecords(input.threadId, []);
+          let policyPaths: ReadonlyArray<string> = [];
+          const withLease = Effect.gen(function* () {
+            const project =
+              thread.worktreePath === null
+                ? yield* projects
+                    .getById(thread.projectId, { includeDeleted: true })
+                    .pipe(Effect.map(Option.getOrUndefined))
+                : undefined;
+            const cwd = thread.worktreePath ?? project?.workspaceRoot;
+            const shared = project ? yield* sharedCheckoutRoots(project, policyPaths) : undefined;
+            // Settling a turn a restart cut off changes what a start reads, so it starts once more.
+            const startAttempt = start(input, captureStartingRun, shared?.paths);
+            const startSettled = startAttempt.pipe(
+              Effect.filterOrElse(
+                (started) => started !== CUT_TURN_SETTLED,
+                () => startAttempt,
+              ),
+              Effect.map((started) => (started === CUT_TURN_SETTLED ? undefined : started)),
+            );
+            if (cwd === undefined) return yield* startSettled;
+            const resolvedCwd = path.resolve(cwd);
+            const roots = shared?.roots ?? (yield* worktreeCheckoutRoots(resolvedCwd));
+            return yield* withTurnStartReservation(
+              fileSystem,
+              path,
+              resolvedCwd,
+              withTurnStartLeases(roots, startSettled),
+            );
+          });
+          let providerTurn = yield* withLease;
+          while (providerTurn !== undefined && "retryCheckout" in providerTurn) {
+            thread = providerTurn.retryCheckout.thread;
+            // A policy override can name a cwd outside the project. Lease it on retry, but
+            // resolve grants again under the new leases in case a folder was removed.
+            policyPaths = providerTurn.retryCheckout.policyPaths;
+            providerTurn = yield* withLease;
+          }
           if (providerTurn !== undefined && "worktreeSetup" in providerTurn) {
             yield* providerTurn.worktreeSetup;
           } else if (providerTurn !== undefined) {

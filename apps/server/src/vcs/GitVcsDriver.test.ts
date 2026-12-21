@@ -940,6 +940,25 @@ it.effect.each([
     change: ({ git }: CaptureIndexChange) => git(["reset", "--soft", "HEAD~1"]),
   },
   {
+    name: "an ignored file was force-added to the index",
+    reuses: true,
+    setup: ({ write }: CaptureIndexChange) =>
+      write(".gitignore", "force-added.txt\n").pipe(
+        Effect.andThen(write("force-added.txt", "secret\n")),
+      ),
+    change: ({ git }: CaptureIndexChange) => git(["add", "-f", "force-added.txt"]),
+  },
+  {
+    name: "a force-added ignored file was unstaged",
+    reuses: true,
+    setup: ({ git, write }: CaptureIndexChange) =>
+      write(".gitignore", "force-added.txt\n").pipe(
+        Effect.andThen(write("force-added.txt", "secret\n")),
+        Effect.andThen(git(["add", "-f", "force-added.txt"])),
+      ),
+    change: ({ git }: CaptureIndexChange) => git(["rm", "--quiet", "--cached", "force-added.txt"]),
+  },
+  {
     name: "HEAD moved to a commit that no longer tracks a captured file",
     reuses: true,
     change: ({ git }: CaptureIndexChange) =>
@@ -2778,6 +2797,15 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         ),
         [],
       );
+
+      // The linked checkout's .git file includes that newline inside its gitdir path.
+      const linked = yield* fileSystem.makeTempDirectoryScoped();
+      yield* git(["worktree", "add", "-b", "linked", linked]);
+      yield* fileSystem.writeFileString(path.join(cwd, ".git", "info", "exclude"), "*.tmp\n");
+      yield* fileSystem.writeFileString(path.join(linked, "keep.tmp"), "keep me\n");
+      yield* git(["-C", linked, "add", "-f", "keep.tmp"]);
+      yield* driver.checkpoints.captureCheckpoint({ cwd: linked, checkpointRef });
+      assert.strictEqual((yield* git(["show", `${checkpointRef}:keep.tmp`])).stdout, "keep me\n");
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 
@@ -2823,6 +2851,48 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
           "nested\n",
         );
       }
+    }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
+);
+
+it.effect.each(["ignored", "ordinary", "ignored beside a large import"] as const)(
+  "restores a staged %s addition present before the turn",
+  (kind) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-staged-root-" });
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-staged-wt-" });
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const { git, checkpointRef } = yield* makeCheckpointFixture(driver, root);
+      yield* git(["worktree", "add", "-b", "task", cwd]);
+      const file = path.join(cwd, "fixture.json");
+      if (kind === "ignored beside a large import") {
+        // Quoted as octal, each set of paths lists more than the 16 MiB output cap: one is
+        // committed and later ignored, the other a staged import.
+        const deep = path.join(...Array.from({ length: 12 }, () => "記事資料集目録".repeat(12)));
+        for (const folder of ["committed", "imported"]) {
+          yield* fs.makeDirectory(path.join(cwd, folder, deep), { recursive: true });
+          for (let index = 0; index < 1500; index++) {
+            yield* fs.writeFileString(path.join(cwd, folder, deep, `${index}.txt`), "x\n");
+          }
+          yield* git(["-C", cwd, "add", "--", folder]);
+          if (folder === "committed") yield* git(["-C", cwd, "commit", "-qm", "committed"]);
+        }
+      }
+      if (kind !== "ordinary") {
+        yield* fs.writeFileString(
+          path.join(root, ".git", "info", "exclude"),
+          "fixture.json\ncommitted/\n",
+        );
+      }
+      yield* fs.writeFileString(file, "[]\n");
+      yield* git(["-C", cwd, "add", "-f", "fixture.json"]);
+      assert.strictEqual((yield* git(["-C", cwd, "show", ":fixture.json"])).stdout, "[]\n");
+      yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+      yield* fs.writeFileString(path.join(cwd, "file.txt"), "turn edit\n");
+      assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+      assert.isTrue(yield* fs.exists(file));
+      assert.strictEqual(yield* fs.readFileString(file), "[]\n");
     }).pipe(Effect.scoped, Effect.provide(layerGitContract)),
 );
 

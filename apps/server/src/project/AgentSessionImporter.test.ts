@@ -703,6 +703,71 @@ it.effect("re-import leaves an import thread that has runs at its stored message
   }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
+it.effect("re-import skips an import thread deleted while waiting for its lock", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
+    const sink = yield* EventSink.EventSinkV2;
+    const first = candidate(CODEX_MODEL_SELECTION, "deleted-during-reimport");
+    const threadId = importId(first);
+    yield* (yield* makeImporter([first])).run;
+
+    const continued = candidate(CODEX_MODEL_SELECTION, first.source.providerSessionId);
+    continued.source.size = 200;
+    continued.source.mtimeMs = 3;
+    continued.thread.messages.push(
+      { role: "user", text: "Continue outside T3", createdAt: timestamp },
+      { role: "assistant", text: "Native continuation", createdAt: timestamp },
+    );
+
+    const lock = yield* ThreadCommandExecutor.make;
+    const lockHeld = yield* Deferred.make<void>();
+    const importerWaiting = yield* Deferred.make<void>();
+    const deleting = yield* Effect.forkScoped(
+      lock.withLock(
+        threadId,
+        Effect.gen(function* () {
+          const { thread } = yield* projections.getThreadRecords(threadId, []);
+          yield* Deferred.succeed(lockHeld, undefined);
+          yield* Deferred.await(importerWaiting);
+          yield* sink.write({
+            events: [
+              {
+                id: EventId.make(`${threadId}:deleted`),
+                type: "thread.deleted",
+                threadId,
+                occurredAt: now,
+                payload: { ...thread, deletedAt: now, updatedAt: now },
+              },
+            ],
+          });
+        }),
+      ),
+    );
+    yield* Deferred.await(lockHeld);
+
+    const importer = yield* makeImporter([continued], Effect.void, undefined, {
+      ...lock,
+      withLock: (key, effect) =>
+        Deferred.succeed(importerWaiting, undefined).pipe(
+          Effect.andThen(lock.withLock(key, effect)),
+        ),
+    });
+
+    expect(yield* importer.run).toEqual({ importedCount: 0, skippedCount: 1 });
+    yield* Fiber.join(deleting);
+    expect(
+      (yield* projections.getThreadRecords(threadId, ["messages"])).messages.map(
+        (message) => message.text,
+      ),
+    ).toEqual(["Fix it", "Fixed"]);
+    const recorded = AgentSessionScanner.decodeImportedTranscriptPayload(
+      Option.getOrThrow(yield* runtimes.getByThreadId({ threadId })).runtimePayload,
+    ).pipe(Option.getOrThrow).importedTranscripts;
+    expect(recorded?.some((source) => source.size === 200)).toBe(false);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
 it.effect(
   "copies native session history into the imported thread once, retrying a failed read",
   () =>
@@ -1013,6 +1078,24 @@ it.effect("skips the native history when a run starts while it loads", () =>
     ]);
     expect(result.imported).toBe(0);
     expect(result.runs).toHaveLength(1);
+    expect(result.thread.historyOrigin).toBeUndefined();
+    expect(result.items).toEqual([]);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
+it.effect("skips the native history when the thread is deleted while it loads", () =>
+  Effect.gen(function* () {
+    const result = yield* importDuringCommand("deleted-during-load", (thread) => [
+      {
+        id: EventId.make(`${thread.id}:deleted`),
+        type: "thread.deleted",
+        threadId: thread.id,
+        occurredAt: now,
+        payload: { ...thread, deletedAt: now, updatedAt: now },
+      },
+    ]);
+    expect(result.imported).toBe(0);
+    expect(result.thread.deletedAt).toEqual(now);
     expect(result.thread.historyOrigin).toBeUndefined();
     expect(result.items).toEqual([]);
   }).pipe(Effect.scoped, Effect.provide(persistence)),

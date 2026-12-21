@@ -783,6 +783,159 @@ describe("AntigravityAdapterV2 workspace changes", () => {
       assert.isTrue(Exit.isFailure(fromA), "the previous workspace is no longer readable");
     }).pipe(Effect.provide(layerSession)),
   );
+
+  // regression: #58400 agy ignores the cwd sent with session/resume
+  const NATIVE_SESSION_ID = "047c62f6-607b-44db-bfbe-f83b67e9e8b1";
+  const openAfterMove = Effect.fn("openAfterMove")(function* (
+    recordedCwd: "old" | "new" | "missing",
+    openOptions?: { readonly passInitialNativeThreadId?: boolean },
+  ) {
+    const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const crypto = yield* SecureRandom.SecureRandom;
+    const mockAgentPath = yield* path.fromFileUrl(
+      new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+    );
+    const profileDirectory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-move-" });
+    const checkout = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-checkout-" });
+    const worktree = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-worktree-" });
+    const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+    yield* fileSystem.makeDirectory(conversations, { recursive: true });
+    if (recordedCwd !== "missing") {
+      yield* fileSystem.writeFileString(
+        path.join(conversations, `${NATIVE_SESSION_ID}.meta`),
+        JSON.stringify({ cwd: recordedCwd === "old" ? checkout : worktree }),
+      );
+    }
+    const resumeSessionIds: Array<string | undefined> = [];
+    const startedResumeIds: Array<string | undefined> = [];
+    let activatedNativeCalls = 0;
+    const instanceId = ProviderInstanceId.make("antigravity-move-test");
+    const adapter = yield* makeAntigravityAdapterV2({
+      instanceId,
+      selfInvocation: yield* resolveSelfInvocation(),
+      profileDirectory,
+      makeRuntime: (input) => {
+        resumeSessionIds.push(input.resumeSessionId);
+        return makeAntigravityAcpRuntime({
+          ...input,
+          childProcessSpawner,
+          spawn: {
+            command: process.execPath,
+            args: [mockAgentPath],
+            cwd: input.cwd,
+            env: { T3_ACP_ANTIGRAVITY: "1" },
+          },
+        }).pipe(
+          Effect.provideService(SecureRandom.SecureRandom, crypto),
+          Effect.map((runtime) => ({
+            ...runtime,
+            start: () =>
+              Effect.sync(() => {
+                startedResumeIds.push(input.resumeSessionId);
+              }).pipe(Effect.andThen(runtime.start())),
+            loadSession: (sessionId, activationOptions) =>
+              Effect.sync(() => {
+                activatedNativeCalls += 1;
+              }).pipe(Effect.andThen(runtime.loadSession(sessionId, activationOptions))),
+            resumeSession: (sessionId, activationOptions) =>
+              Effect.sync(() => {
+                activatedNativeCalls += 1;
+              }).pipe(Effect.andThen(runtime.resumeSession(sessionId, activationOptions))),
+          })),
+        );
+      },
+      withProcess: (_stop, task) => task,
+      defaultModel: Effect.undefined,
+    });
+    const threadId = ThreadId.make("thread-antigravity-move");
+    const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+    const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      cwd: worktree,
+    });
+    const session = yield* adapter.openSession({
+      threadId,
+      providerSessionId: ProviderSessionId.make("provider-session-antigravity-move"),
+      modelSelection,
+      runtimePolicy,
+      ...(openOptions?.passInitialNativeThreadId === false
+        ? {}
+        : { initialNativeThreadId: NATIVE_SESSION_ID }),
+    });
+    return {
+      resumeSessionIds,
+      startedResumeIds,
+      getActivatedNativeCalls: () => activatedNativeCalls,
+      session,
+      threadId,
+      instanceId,
+      modelSelection,
+      runtimePolicy,
+    };
+  });
+
+  it.effect("starts a fresh session when the native session belongs to another checkout", () =>
+    Effect.gen(function* () {
+      const { resumeSessionIds, startedResumeIds } = yield* openAfterMove("old");
+      assert.deepEqual(resumeSessionIds, [NATIVE_SESSION_ID, undefined]);
+      assert.deepEqual(startedResumeIds, [undefined]);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("resumes the native session recorded for the same checkout", () =>
+    Effect.gen(function* () {
+      const { resumeSessionIds, startedResumeIds } = yield* openAfterMove("new");
+      assert.deepEqual(resumeSessionIds, [NATIVE_SESSION_ID]);
+      assert.deepEqual(startedResumeIds, [NATIVE_SESSION_ID]);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("preserves resume when native session metadata is missing", () =>
+    Effect.gen(function* () {
+      const { resumeSessionIds, startedResumeIds } = yield* openAfterMove("missing");
+      assert.deepEqual(resumeSessionIds, [NATIVE_SESSION_ID]);
+      assert.deepEqual(startedResumeIds, [NATIVE_SESSION_ID]);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("rejects resuming another checkout's native session on an already-open runtime", () =>
+    Effect.gen(function* () {
+      const {
+        session,
+        threadId,
+        instanceId,
+        modelSelection,
+        runtimePolicy,
+        getActivatedNativeCalls,
+      } = yield* openAfterMove("old", { passInitialNativeThreadId: false });
+      const existingThread = yield* session.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const movedThread = {
+        ...existingThread,
+        nativeThreadRef: {
+          driver: existingThread.driver,
+          nativeId: NATIVE_SESSION_ID,
+          strength: "strong" as const,
+        },
+        providerInstanceId: instanceId,
+      };
+      const error = yield* session
+        .resumeThread({
+          providerThread: movedThread,
+          modelSelection,
+          runtimePolicy,
+        })
+        .pipe(Effect.flip);
+      assert.equal(error._tag, "ProviderAdapterResumeThreadError");
+      assert.equal(getActivatedNativeCalls(), 0);
+    }).pipe(Effect.provide(layerSession)),
+  );
 });
 
 describe("AntigravityAdapterV2 silent prompts", () => {

@@ -15,6 +15,7 @@ import * as Scope from "effect/Scope";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Stream from "effect/Stream";
 
 import * as ProviderAuthFlow from "./providerAuthFlow.ts";
@@ -530,5 +531,131 @@ it.effect("profile import stops owned sessions and gates access until credential
       yield* controller.withAccess!(Effect.succeed("new credential process")),
       "new credential process",
     );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("rejects start and access once the controller scope is closed", () =>
+  Effect.gen(function* () {
+    const scope = yield* Scope.make();
+    const { controller, attempts } = yield* makeHarness.pipe(
+      Effect.provideService(Scope.Scope, scope),
+    );
+    yield* Scope.close(scope, Exit.void);
+
+    assert.isTrue((yield* controller.start("owner").pipe(Effect.result))._tag === "Failure");
+    assert.isTrue(
+      (yield* controller.withAccess!(Effect.void).pipe(Effect.result))._tag === "Failure",
+    );
+    assert.isTrue((yield* controller.logout(Effect.void).pipe(Effect.result))._tag === "Failure");
+    assert.isTrue(
+      (yield* controller.adoptCredentials!(Effect.void, Effect.void).pipe(Effect.result))._tag ===
+        "Failure",
+    );
+    assert.strictEqual(attempts(), 0);
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect.each(["cancel", "logout", "adoptCredentials"] as const)(
+  "late %s completion after scope close cannot reopen the controller",
+  (action) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      if (action === "cancel") {
+        const harness = yield* makeBlockingResponseHarness.pipe(
+          Effect.provideService(Scope.Scope, scope),
+        );
+        const cancelling = yield* harness.controller
+          .cancel("owner", harness.input.flowId)
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(harness.cleanupStarted);
+        const closing = yield* Scope.close(scope, Exit.void).pipe(Effect.forkChild);
+        yield* Deferred.succeed(harness.cleanupReleased, undefined);
+        yield* Fiber.join(closing);
+        yield* Fiber.join(cancelling);
+        assert.isTrue(yield* harness.controller.isChangingCredentials!);
+        assert.isTrue(
+          (yield* harness.controller.start("other").pipe(Effect.result))._tag === "Failure",
+        );
+        assert.isTrue(
+          (yield* harness.controller.withAccess!(Effect.void).pipe(Effect.result))._tag ===
+            "Failure",
+        );
+        return;
+      }
+
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const waitForRelease = Deferred.succeed(entered, undefined).pipe(
+        Effect.andThen(Deferred.await(release)),
+      );
+      let attempts = 0;
+      const controller = yield* ProviderAuthFlow.make({
+        instanceId,
+        credentialBinding: { owner: "t3", key: `late-${action}` },
+        methods: Effect.succeed([method]),
+        authenticate: () =>
+          Effect.sync(() => {
+            attempts++;
+          }),
+        logout: action === "logout" ? waitForRelease : Effect.void,
+      }).pipe(Effect.provideService(Scope.Scope, scope));
+
+      const pending = yield* (
+        action === "logout"
+          ? controller.logout(Effect.void)
+          : controller.adoptCredentials!(waitForRelease, Effect.void)
+      ).pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      yield* Scope.close(scope, Exit.void);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(pending);
+
+      assert.isTrue(yield* controller.isChangingCredentials!);
+      assert.isTrue((yield* controller.start("owner").pipe(Effect.result))._tag === "Failure");
+      assert.isTrue(
+        (yield* controller.withAccess!(Effect.void).pipe(Effect.result))._tag === "Failure",
+      );
+      assert.strictEqual(attempts, 0);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect("scope close during an in-flight start prevents launching authentication", () =>
+  Effect.gen(function* () {
+    const scope = yield* Scope.make();
+    const uuidStarted = yield* Deferred.make<void>();
+    const releaseUuid = yield* Deferred.make<void>();
+    const baseRandom = yield* SecureRandom.SecureRandom;
+    const pausedRandom = SecureRandom.SecureRandom.of({
+      ...baseRandom,
+      uuidV4: () =>
+        Deferred.succeed(uuidStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseUuid)),
+          Effect.andThen(baseRandom.uuidV4()),
+        ),
+    });
+    let attempts = 0;
+    const controller = yield* ProviderAuthFlow.make({
+      instanceId,
+      credentialBinding: { owner: "t3", key: "close-during-start" },
+      methods: Effect.succeed([method]),
+      authenticate: () =>
+        Effect.sync(() => {
+          attempts++;
+        }),
+      logout: Effect.void,
+    }).pipe(
+      Effect.provideService(Scope.Scope, scope),
+      Effect.provideService(SecureRandom.SecureRandom, pausedRandom),
+    );
+
+    const starting = yield* controller.start("owner").pipe(Effect.result, Effect.forkChild);
+    yield* Deferred.await(uuidStarted);
+    yield* Scope.close(scope, Exit.void);
+    yield* Deferred.succeed(releaseUuid, undefined);
+
+    const result = yield* Fiber.join(starting);
+    assert.strictEqual(result._tag, "Failure");
+    assert.isTrue((yield* controller.start("owner").pipe(Effect.result))._tag === "Failure");
+    assert.strictEqual(attempts, 0);
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

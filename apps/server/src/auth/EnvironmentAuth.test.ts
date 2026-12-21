@@ -3,11 +3,15 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   authScopeResponse,
   AuthAdministrativeClientScopes,
+  AuthSessionId,
   connectDeviceVerificationCode,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
@@ -1245,6 +1249,194 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect((yield* sessions.verify(desktopSecond.access_token)).sessionId).toBeTypeOf("string");
         expect((yield* sessions.verify(gatewayToken.access_token)).sessionId).toBeTypeOf("string");
       }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect("rejects pairing creation when callerSessionId is missing, revoked, or expired", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const sessions = yield* SessionStore.SessionStore;
+        const caller = yield* serverAuth.issueSession({ label: "Caller" });
+        const expiring = yield* sessions.issue({
+          subject: "expiring-caller",
+          ttl: Duration.seconds(1),
+        });
+
+        const activePairing = yield* serverAuth.issuePairingCredential(
+          { label: "active-caller" },
+          caller.sessionId,
+        );
+        const activeLink = yield* serverAuth.createPairingLink({
+          callerSessionId: caller.sessionId,
+          label: "active-link",
+        });
+
+        const missingId = AuthSessionId.make("unknown-caller-session");
+        expect(
+          (yield* serverAuth
+            .issuePairingCredential({ label: "missing" }, missingId)
+            .pipe(Effect.flip))._tag,
+        ).toBe("ServerAuthInvalidCredentialError");
+        expect(
+          (yield* serverAuth
+            .createPairingLink({ callerSessionId: missingId, label: "missing-link" })
+            .pipe(Effect.flip))._tag,
+        ).toBe("ServerAuthInvalidCredentialError");
+
+        expect(yield* serverAuth.revokeSession(caller.sessionId)).toBe(true);
+        expect(
+          (yield* serverAuth
+            .issuePairingCredential({ label: "revoked" }, caller.sessionId)
+            .pipe(Effect.flip))._tag,
+        ).toBe("ServerAuthInvalidCredentialError");
+        expect(
+          (yield* serverAuth
+            .createPairingLink({ callerSessionId: caller.sessionId, label: "revoked-link" })
+            .pipe(Effect.flip))._tag,
+        ).toBe("ServerAuthInvalidCredentialError");
+
+        yield* TestClock.adjust(Duration.seconds(1));
+        expect(
+          (yield* serverAuth
+            .issuePairingCredential({ label: "expired" }, expiring.sessionId)
+            .pipe(Effect.flip))._tag,
+        ).toBe("ServerAuthInvalidCredentialError");
+
+        // CLI / internal issuance without callerSessionId remains allowed.
+        const cliPairing = yield* serverAuth.issuePairingCredential({ label: "cli-pairing" });
+        const cliLink = yield* serverAuth.createPairingLink({ label: "cli-link" });
+
+        expect((yield* serverAuth.listPairingLinks()).map((link) => link.id).sort()).toEqual(
+          [activePairing.id, activeLink.id, cliPairing.id, cliLink.id].sort(),
+        );
+      }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect.each(["revokeSession", "revokeOtherClientSessions", "revokeConnectDevice"] as const)(
+      "blocks pairing creation racing with %s so a revoked caller leaves no live link",
+      (operation) =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const realSessions = yield* SessionStore.SessionStore;
+            const entered = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            const pauseOnce = Deferred.succeed(entered, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+            );
+            const serverAuth = yield* EnvironmentAuth.make.pipe(
+              Effect.provideService(SessionStore.SessionStore, {
+                ...realSessions,
+                revoke: (sessionId) =>
+                  operation === "revokeSession"
+                    ? pauseOnce.pipe(Effect.andThen(realSessions.revoke(sessionId)))
+                    : realSessions.revoke(sessionId),
+                revokeAllExcept: (sessionId) =>
+                  operation === "revokeOtherClientSessions"
+                    ? pauseOnce.pipe(Effect.andThen(realSessions.revokeAllExcept(sessionId)))
+                    : realSessions.revokeAllExcept(sessionId),
+                revokeByProofKey: (proofKeyThumbprint) =>
+                  operation === "revokeConnectDevice"
+                    ? pauseOnce.pipe(
+                        Effect.andThen(realSessions.revokeByProofKey(proofKeyThumbprint)),
+                      )
+                    : realSessions.revokeByProofKey(proofKeyThumbprint),
+              }),
+              Effect.provide(
+                Layer.merge(
+                  ManagedPolicy.layerTest(),
+                  ServerSecretStore.layer.pipe(Layer.provideMerge(layerServerConfig())),
+                ),
+              ),
+            );
+            const owner = yield* serverAuth.issueSession({ label: "Owner" });
+            const deviceKey = "race-device-proof-key";
+            const caller =
+              operation === "revokeConnectDevice"
+                ? yield* realSessions.issue({
+                    subject: EnvironmentAuth.CLOUD_CONNECT_SUBJECT,
+                    method: "dpop-access-token",
+                    proofKeyThumbprint: deviceKey,
+                  })
+                : yield* serverAuth.issueSession({ label: "Caller" });
+
+            const revoke: Effect.Effect<boolean | number, EnvironmentAuth.ServerAuthInternalError> =
+              operation === "revokeSession"
+                ? serverAuth.revokeSession(caller.sessionId)
+                : operation === "revokeOtherClientSessions"
+                  ? serverAuth.revokeOtherClientSessions(owner.sessionId)
+                  : serverAuth.revokeConnectDevice(deviceKey);
+            const revocationFiber = yield* revoke.pipe(
+              Effect.forkScoped({ startImmediately: true }),
+            );
+
+            yield* Deferred.await(entered);
+
+            const pairingFiber = yield* serverAuth
+              .issuePairingCredential({ label: "raced-pairing" }, caller.sessionId)
+              .pipe(Effect.result, Effect.forkScoped({ startImmediately: true }));
+
+            yield* Deferred.succeed(release, undefined);
+            yield* Fiber.join(revocationFiber);
+            const pairingResult = yield* Fiber.join(pairingFiber);
+
+            expect(pairingResult._tag).toBe("Failure");
+            if (pairingResult._tag === "Failure") {
+              expect(pairingResult.failure._tag).toBe("ServerAuthInvalidCredentialError");
+            }
+            expect(yield* serverAuth.listPairingLinks()).toEqual([]);
+          }),
+        ).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect(
+      "revokes a pairing link minted just before revokeOtherClientSessions acquires the lock",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const realPairingLinks = yield* PairingGrantStore.PairingGrantStore;
+            const entered = yield* Deferred.make<void>();
+            const release = yield* Deferred.make<void>();
+            const serverAuth = yield* EnvironmentAuth.make.pipe(
+              Effect.provideService(PairingGrantStore.PairingGrantStore, {
+                ...realPairingLinks,
+                issueOneTimeToken: (input) =>
+                  Deferred.succeed(entered, undefined).pipe(
+                    Effect.andThen(Deferred.await(release)),
+                    Effect.andThen(realPairingLinks.issueOneTimeToken(input)),
+                  ),
+              }),
+              Effect.provide(
+                Layer.merge(
+                  ManagedPolicy.layerTest(),
+                  ServerSecretStore.layer.pipe(Layer.provideMerge(layerServerConfig())),
+                ),
+              ),
+            );
+            const owner = yield* serverAuth.issueSession({ label: "Owner" });
+            const caller = yield* serverAuth.issueSession({ label: "Caller" });
+
+            const pairingFiber = yield* serverAuth
+              .issuePairingCredential({ label: "in-flight-pairing" }, caller.sessionId)
+              .pipe(Effect.result, Effect.forkScoped({ startImmediately: true }));
+
+            yield* Deferred.await(entered);
+
+            const revokeOthersFiber = yield* serverAuth
+              .revokeOtherClientSessions(owner.sessionId)
+              .pipe(Effect.forkScoped({ startImmediately: true }));
+
+            yield* Deferred.succeed(release, undefined);
+            const pairingResult = yield* Fiber.join(pairingFiber);
+            yield* Fiber.join(revokeOthersFiber);
+
+            expect(yield* serverAuth.listPairingLinks()).toEqual([]);
+            if (pairingResult._tag === "Success") {
+              const redeemError = yield* serverAuth
+                .createBrowserSession(pairingResult.success.credential, requestMetadata)
+                .pipe(Effect.flip);
+              expect(redeemError._tag).toBe("ServerAuthInvalidCredentialError");
+            }
+          }),
+        ).pipe(Effect.provide(layerEnvironmentAuth())),
     );
   },
 );

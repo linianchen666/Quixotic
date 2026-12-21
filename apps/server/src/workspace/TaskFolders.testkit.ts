@@ -1,9 +1,11 @@
 import {
   type ManagedPolicyDocument,
+  type OrchestrationProjectShell,
   type OrchestrationV2ThreadShell,
   ProjectId,
   type ProjectTrackedFolder,
   type TaskFolderError,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -29,16 +31,41 @@ export const taskFoldersTestProjectId = ProjectId.make("project:task-folders");
 export interface TaskFoldersTestState {
   workspaceRoot: string;
   trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
-  thread: { worktreePath: string | null; branch: string | null } | null;
+  thread: {
+    worktreePath: string | null;
+    branch: string | null;
+    deletedAt?: OrchestrationV2ThreadShell["deletedAt"];
+  } | null;
   /** Runs after each read of an approval, in the fiber that asked. */
   onApprovalRead?: Effect.Effect<void>;
+  /** Runs once the thread worktree query has returned its snapshot. */
+  onWorktreePathsRead?: Effect.Effect<void>;
+  /** Replaces the thread worktree query when set, e.g. to simulate read failures. */
+  onGetThreadWorktreePaths?: Effect.Effect<
+    ReadonlyArray<{ readonly threadId: ThreadId; readonly worktreePath: string }>,
+    ProjectionStore.ProjectionStoreV2Error
+  >;
+  /** Runs after each read of a thread shell, in the fiber that asked. */
+  onThreadShellRead?: Effect.Effect<void>;
+  /** Runs after each task-folder lookup, in the fiber that asked. */
+  onWorktreeLookup?: Effect.Effect<void>;
   /** Runs after each listing of a repository's branches, in the fiber that asked. */
   onBranchListing?: Effect.Effect<void>;
   /** Runs before each layout command starts, while it holds the project's turn. */
   onLayoutCommand?: Effect.Effect<void>;
   /** Runs in place of forgetting a task folder's record. */
   onForget?: Effect.Effect<void, TaskFolderError>;
+  /** Folders of other registered projects. */
+  otherProjectRoots?: ReadonlyArray<string>;
+  /** Replaces `projects.listShells` when set, e.g. to simulate read failures. */
+  onListProjectShells?: Effect.Effect<
+    ReadonlyArray<OrchestrationProjectShell>,
+    ProjectStore.ProjectStoreV2Error
+  >;
 }
+
+const memoryProjections = () =>
+  ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory));
 
 /**
  * The real service and record over real Git, for tests that create and remove worktrees. The
@@ -47,6 +74,9 @@ export interface TaskFoldersTestState {
 export const layerTaskFoldersWithGit = (
   state: TaskFoldersTestState,
   policy?: ManagedPolicyDocument,
+  options?: {
+    readonly projections?: ReturnType<typeof memoryProjections>;
+  },
 ) => {
   const layerWorkflow = Layer.unwrap(
     Effect.gen(function* () {
@@ -92,6 +122,37 @@ export const layerTaskFoldersWithGit = (
     workspaceRoot: state.workspaceRoot,
     trackedFolders: state.trackedFolders,
   });
+  const layerProjections = options?.projections ?? memoryProjections();
+  const layerWrappedProjections = Layer.effect(
+    ProjectionStore.ProjectionStoreV2,
+    Effect.map(ProjectionStore.ProjectionStoreV2, (projections) =>
+      ProjectionStore.ProjectionStoreV2.of({
+        ...projections,
+        getThreadWorktreePaths: (queryOptions) =>
+          Effect.suspend(() =>
+            state.onGetThreadWorktreePaths !== undefined
+              ? state.onGetThreadWorktreePaths
+              : projections
+                  .getThreadWorktreePaths(queryOptions)
+                  .pipe(
+                    Effect.tap(() =>
+                      Effect.suspend(() => state.onWorktreePathsRead ?? Effect.void),
+                    ),
+                  ),
+          ),
+        getThreadShell: (threadId) =>
+          Effect.suspend(() =>
+            state.thread !== null
+              ? Effect.succeed({
+                  projectId: taskFoldersTestProjectId,
+                  deletedAt: null,
+                  ...state.thread,
+                } as OrchestrationV2ThreadShell)
+              : projections.getThreadShell(threadId),
+          ).pipe(Effect.tap(() => Effect.suspend(() => state.onThreadShellRead ?? Effect.void))),
+      }),
+    ),
+  ).pipe(Layer.provide(layerProjections));
   return TaskFolders.layer.pipe(
     Layer.provideMerge(
       Layer.effect(
@@ -99,6 +160,12 @@ export const layerTaskFoldersWithGit = (
         Effect.map(TaskFolderStore.TaskFolderStore, (store) =>
           TaskFolderStore.TaskFolderStore.of({
             ...store,
+            findContaining: (target) =>
+              store
+                .findContaining(target)
+                .pipe(
+                  Effect.tap(() => Effect.suspend(() => state.onWorktreeLookup ?? Effect.void)),
+                ),
             remove: (root) => Effect.suspend(() => state.onForget ?? store.remove(root)),
           }),
         ),
@@ -129,22 +196,28 @@ export const layerTaskFoldersWithGit = (
       Layer.mergeAll(
         Layer.mock(ProjectStore.ProjectStoreV2)({
           get: () => Effect.succeedSome(project()),
+          listShells: () =>
+            Effect.suspend(() =>
+              state.onListProjectShells !== undefined
+                ? state.onListProjectShells
+                : Effect.succeed(
+                    [state.workspaceRoot, ...(state.otherProjectRoots ?? [])].map(
+                      (workspaceRoot) => ({
+                        ...project(),
+                        id: taskFoldersTestProjectId,
+                        repositoryIdentity: null,
+                        title: workspaceRoot.split(/[\\/]/).at(-1)!,
+                        workspaceRoot,
+                      }),
+                    ),
+                  ),
+            ),
           findActiveByWorkspaceRoot: (workspaceRoot) =>
             Effect.succeed(
               workspaceRoot === state.workspaceRoot ? Option.some(project()) : Option.none(),
             ),
         }),
-        Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getThreadShell: () =>
-            Effect.succeed(
-              state.thread === null
-                ? null
-                : ({
-                    projectId: taskFoldersTestProjectId,
-                    ...state.thread,
-                  } as OrchestrationV2ThreadShell),
-            ),
-        }),
+        layerWrappedProjections,
         ServerSettings.layerTest(),
         SqlitePersistence.layerMemory,
         Layer.effect(

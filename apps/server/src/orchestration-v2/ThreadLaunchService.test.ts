@@ -3627,6 +3627,105 @@ it.live.each(concurrentTaskFolderUses)("cancels task folder setup with %s", (con
   }).pipe(Effect.provide(layerGit), Effect.scoped);
 });
 
+it.live(
+  "keeps pre-existing branches while deleting newly created ones when cancelling a custom layout launch",
+  () => {
+    const state: TaskFoldersTestState = {
+      workspaceRoot: "/unset",
+      trackedFolders: [],
+      thread: null,
+    };
+    const layerGit = GitVcsDriver.layer.pipe(
+      Layer.provideMerge(
+        ServerConfig.layerTest(process.cwd(), { prefix: "t3-launch-layout-cancel-" }),
+      ),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    const layerTaskFolders = layerTaskFoldersWithGit(state).pipe(
+      Layer.provide(layerGit),
+      Layer.orDie,
+    );
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const run = (cwd: string, ...args: ReadonlyArray<string>) =>
+        git
+          .execute({ operation: "launch-test", cwd, args })
+          .pipe(Effect.map((result) => result.stdout.trim()));
+      const shop = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-launch-layout-cancel-" }),
+      );
+      const api = path.join(shop, "api");
+      for (const folder of [shop, api]) {
+        yield* fileSystem.makeDirectory(folder, { recursive: true });
+        yield* run(folder, "init", "-b", "main");
+        yield* run(folder, "config", "user.email", "launch@example.test");
+        yield* run(folder, "config", "user.name", "Launch");
+        yield* fileSystem.writeFileString(path.join(folder, "README.md"), "start\n");
+        yield* run(folder, "add", ".");
+        yield* run(folder, "commit", "-m", "initial");
+      }
+      // Project root already has the branch; tracked `api` does not.
+      yield* run(shop, "branch", "feature/layout-cancel");
+      yield* fileSystem.writeFileString(
+        path.join(shop, "t3.json"),
+        JSON.stringify({
+          worktreeLayout: {
+            create:
+              'git worktree add -q "$T3_WORKTREE_PROJECT_PATH" "$T3_WORKTREE_BRANCH" && git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api"',
+          },
+        }),
+      );
+      state.workspaceRoot = shop;
+      state.trackedFolders = [{ path: api, name: "api" }];
+      const entered = yield* Deferred.make<void>();
+      yield* Effect.gen(function* () {
+        yield* approveLayoutCommands;
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const harness = makeHarness({
+          taskFolders: Layer.succeed(TaskFolders.TaskFolders, taskFolders),
+          runSetup: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+        });
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const launched = yield* launches.launch(
+            launchInput({
+              command: "launch:layout-cancel",
+              thread: "thread:layout-cancel",
+              message: "Start",
+              workspace: { type: "worktree", baseRef: "main", branch: "feature/layout-cancel" },
+            }),
+          );
+          yield* Deferred.await(entered);
+
+          const { thread } = yield* threads.getThreadProjection(launched.threadId);
+          const taskFolder = yield* taskFolders.find(thread.worktreePath!);
+          assert.isNotNull(taskFolder);
+          assert.isTrue(taskFolder!.projectIsWorktree);
+          assert.lengthOf(taskFolder!.repositories, 1);
+
+          assert.isTrue(yield* tracker.cancel(launched.threadId));
+          assert.isNull(
+            (yield* threads.getThreadProjection(launched.threadId)).thread.worktreePath,
+          );
+          assert.isNull(yield* taskFolders.find(taskFolder!.root));
+          assert.isFalse(yield* fileSystem.exists(taskFolder!.root));
+          assert.notInclude(yield* run(shop, "worktree", "list", "--porcelain"), taskFolder!.root);
+          assert.notInclude(yield* run(api, "worktree", "list", "--porcelain"), taskFolder!.root);
+          assert.include(
+            yield* run(shop, "branch", "--list", "feature/layout-cancel"),
+            "feature/layout-cancel",
+          );
+          assert.equal(yield* run(api, "branch", "--list", "feature/layout-cancel"), "");
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(layerTaskFolders));
+    }).pipe(Effect.provide(layerGit), Effect.scoped);
+  },
+);
+
 it.effect(
   "deletes a claimed worktree's branch when setup is cancelled before checkout returns",
   () =>

@@ -1,5 +1,6 @@
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   AuthAccessWriteScope,
   type AuthEnvironmentScope,
@@ -9,6 +10,7 @@ import {
   AuthRelayConfigureScope,
   AuthStandardClientScopes,
   AuthTerminalOperateScope,
+  EnvironmentHttpApi,
   type ExecutionEnvironmentDescriptor,
   ProviderInstanceId,
   ThreadId,
@@ -18,10 +20,15 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Etag from "effect/http/Etag";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpPlatform from "effect/http/HttpPlatform";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpApi from "effect/http-api/HttpApi";
+import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as TestClock from "effect/testing/TestClock";
 import { Toolkit } from "effect/ai";
 
@@ -31,6 +38,7 @@ import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as PeerHttp from "./http.ts";
 import * as PeerClientPairing from "./PeerClientPairing.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import {
@@ -297,4 +305,88 @@ it.effect("a linked environment from before client pairing is never asked", () =
       expect(yield* Ref.get(b.bearers)).toEqual([]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+class PeerPairingHttpTestApi extends HttpApi.make("environment").add(
+  EnvironmentHttpApi.groups.peerLink,
+) {}
+
+// The web handler runs on its own runtime, so session deadlines need wall-clock time.
+it.live.each([
+  {
+    name: "client pairing",
+    payload: { scopes: AuthStandardClientScopes, clientLabel: "Phone" },
+  },
+  {
+    name: "link pairing",
+    payload: { scopes: [], clientLabel: "Phone", link: { access: "auto" } },
+  },
+] as const)(
+  "rejects peer $name with 401 when the peer-link session is revoked after authentication",
+  ({ payload }) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const authContext = yield* Layer.build(layerEnvironmentAuth("t3-peer-pairing-revoked-"));
+        const realAuth = Context.get(authContext, EnvironmentAuth.EnvironmentAuth);
+        const linkSession = yield* realAuth.issueMcpClientSession({
+          label: "Quixotic · Laptop",
+          access: "full-access",
+          peerLink: true,
+          client: { deviceType: "bot" },
+        });
+        let revokedAfterAuth = false;
+        const revokedAfterAuthLayer = Layer.succeed(EnvironmentAuth.EnvironmentAuth, {
+          ...realAuth,
+          authenticateMcpClient: (request) =>
+            realAuth.authenticateMcpClient(request).pipe(
+              Effect.tap((caller) =>
+                caller.sessionId === linkSession.sessionId
+                  ? realAuth.revokeSession(caller.sessionId).pipe(
+                      Effect.tap(() => Effect.sync(() => (revokedAfterAuth = true))),
+                      Effect.orDie,
+                    )
+                  : Effect.void,
+              ),
+            ),
+        });
+        const routesLayer = HttpApiBuilder.layer(PeerPairingHttpTestApi).pipe(
+          Layer.provide(PeerHttp.layer.pipe(Layer.provide(PeerClientPairing.layerIssuer))),
+          Layer.provideMerge(revokedAfterAuthLayer),
+          Layer.provideMerge(Layer.succeedContext(authContext)),
+          Layer.provideMerge(
+            HttpPlatform.layer.pipe(
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+              Layer.provideMerge(Etag.layerWeak),
+            ),
+          ),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        return yield* Effect.acquireUseRelease(
+          Effect.sync(() => HttpRouter.toWebHandler(routesLayer, { disableLogger: true })),
+          (peer) =>
+            Effect.gen(function* () {
+              const response = yield* Effect.promise(() =>
+                peer.handler(
+                  new Request("http://127.0.0.1/api/peer-link/client-pairing", {
+                    method: "POST",
+                    headers: {
+                      "content-type": "application/json",
+                      authorization: `Bearer ${linkSession.token}`,
+                    },
+                    body: JSON.stringify(payload),
+                  }),
+                ),
+              );
+              expect(revokedAfterAuth).toBe(true);
+              expect(response.status).toBe(401);
+              expect(yield* Effect.promise(() => response.json())).toEqual({
+                _tag: "EnvironmentHttpUnauthorizedError",
+                message: "Only a linked environment's session is accepted here.",
+              });
+              expect(yield* realAuth.listPairingLinks()).toEqual([]);
+            }),
+          (peer) => Effect.promise(() => peer.dispose()),
+        );
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

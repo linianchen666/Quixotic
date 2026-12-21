@@ -4173,6 +4173,118 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
     }),
   );
 
+  it.effect(
+    "runs beforeCheckout after generating a feature branch name and aborts before creating it",
+    () =>
+      Effect.gen(function* () {
+        const repoDir = yield* makeTempDir("t3code-git-manager-");
+        yield* initRepo(repoDir);
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const mainSha = (yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const readmePath = NodePath.join(repoDir, "README.md");
+        const updatedContent = "hello\nfeature-branch-blocked\n";
+        NodeFS.writeFileSync(readmePath, updatedContent);
+        const statusBefore = (yield* runGit(repoDir, ["status", "--porcelain"])).stdout;
+
+        const steps: string[] = [];
+        const progressEvents: GitActionProgressEvent[] = [];
+        const { manager } = yield* makeManager({
+          textGeneration: {
+            generateCommitMessage: (input) =>
+              Effect.sync(() => {
+                steps.push("generate");
+                return {
+                  subject: "Add guarded feature branch",
+                  body: "",
+                  ...(input.includeBranch ? { branch: "feature/guarded-branch" } : {}),
+                };
+              }),
+          },
+        });
+
+        const error = yield* runStackedAction(
+          manager,
+          {
+            cwd: repoDir,
+            action: "commit",
+            featureBranch: true,
+          },
+          {
+            progressReporter: {
+              publish: (event) =>
+                Effect.sync(() => {
+                  progressEvents.push(event);
+                }),
+            },
+            beforeCheckout: Effect.gen(function* () {
+              const branches = yield* git.listLocalBranchNames(repoDir);
+              steps.push(`beforeCheckout:${branches.join(",")}`);
+              return yield* new GitCommandError({
+                operation: "GitWorkflowService.runStackedAction",
+                command: "git checkout",
+                cwd: repoDir,
+                detail: "'Running thread' is still working in this checkout.",
+              });
+            }),
+          },
+        ).pipe(Effect.flip);
+
+        expect(error).toBeInstanceOf(GitCommandError);
+        expect(error.message).toContain("'Running thread' is still working in this checkout.");
+        expect(steps).toEqual(["generate", "beforeCheckout:main"]);
+        expect((yield* runGit(repoDir, ["branch", "--show-current"])).stdout.trim()).toBe("main");
+        expect(yield* git.listLocalBranchNames(repoDir)).toEqual(["main"]);
+        expect((yield* runGit(repoDir, ["rev-parse", "HEAD"])).stdout.trim()).toBe(mainSha);
+        expect((yield* runGit(repoDir, ["status", "--porcelain"])).stdout).toBe(statusBefore);
+        expect(NodeFS.readFileSync(readmePath, "utf8")).toBe(updatedContent);
+        const lastEvent = progressEvents.at(-1);
+        expect(lastEvent).toMatchObject({
+          kind: "action_failed",
+          phase: "branch",
+        });
+        expect(lastEvent?.kind === "action_failed" ? lastEvent.createdBranch : undefined).toBe(
+          undefined,
+        );
+      }),
+  );
+
+  it.effect("skips beforeCheckout when committing without featureBranch", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("t3code-git-manager-");
+      yield* initRepo(repoDir);
+      NodeFS.writeFileSync(NodePath.join(repoDir, "README.md"), "hello\ndirect-commit\n");
+
+      let beforeCheckoutCalls = 0;
+      const { manager } = yield* makeManager();
+      const result = yield* runStackedAction(
+        manager,
+        {
+          cwd: repoDir,
+          action: "commit",
+          commitMessage: "Commit directly on main",
+        },
+        {
+          beforeCheckout: Effect.suspend(() => {
+            beforeCheckoutCalls += 1;
+            return Effect.fail(
+              new GitCommandError({
+                operation: "GitWorkflowService.runStackedAction",
+                command: "git checkout",
+                cwd: repoDir,
+                detail: "Unexpected beforeCheckout call.",
+              }),
+            );
+          }),
+        },
+      );
+
+      expect(beforeCheckoutCalls).toBe(0);
+      expect(result.branch.status).toBe("skipped_not_requested");
+      expect(result.commit.status).toBe("created");
+      expect((yield* runGit(repoDir, ["branch", "--show-current"])).stdout.trim()).toBe("main");
+    }),
+  );
+
   it.effect.each([{ indexLocked: false }, { indexLocked: true }])(
     "reports the branch after a failing post-checkout hook switches HEAD (index locked: $indexLocked)",
     ({ indexLocked }) =>

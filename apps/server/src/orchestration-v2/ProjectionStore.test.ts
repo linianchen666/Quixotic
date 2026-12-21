@@ -3266,8 +3266,75 @@ const assertProjectScopedShells = Effect.fn("assertProjectScopedShells")(functio
       yield* projectionStore.getThreadShell(threadId),
     );
   }
-  return { projectId, activeThreadId, forkThreadId, otherThreadId };
+  return { projectId, activeThreadId, archivedThreadId, forkThreadId, otherThreadId };
 });
+
+it.effect(
+  "checkout candidates keep archived runs and provider subagents working without runs",
+  () =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sql = yield* SqlClient.SqlClient;
+      const { projectId, activeThreadId, archivedThreadId, forkThreadId, otherThreadId } =
+        yield* assertProjectScopedShells("checkout");
+      const empty = yield* store.getShellSnapshot({ activityCandidatesOnly: true });
+      assert.deepEqual(empty.threads, []);
+      assert.deepEqual(empty.archivedThreads, []);
+
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`INSERT INTO orchestration_v2_projection_runs
+        (run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, payload_json)
+        VALUES ('checkout-run', ${archivedThreadId}, 1, ${driver}, ${providerInstanceId},
+          'waiting', ${now}, '{}'),
+        ('checkout-queued-run', ${otherThreadId}, 1, ${driver}, ${providerInstanceId},
+          'queued', ${now}, '{}')`;
+      yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json,
+        '$.creationSource', 'provider', '$.lineage.relationshipToParent', 'subagent',
+        '$.lineage.parentThreadId', ${forkThreadId}, '$.lineage.rootThreadId', ${forkThreadId})
+        WHERE thread_id = ${activeThreadId}`;
+      yield* sql`INSERT INTO orchestration_v2_projection_nodes
+        (node_id, thread_id, root_node_id, kind, status, payload_json)
+        VALUES ('checkout-node', ${activeThreadId}, 'checkout-node', 'root_turn', 'pending', '{}'),
+          ('checkout-done-node', ${forkThreadId}, 'checkout-done-node', 'root_turn', 'completed', '{}'),
+          ('checkout-todo-node', ${forkThreadId}, 'checkout-todo-node', 'todo_list', 'running', '{}')`;
+
+      const projectCandidates = yield* store.getShellSnapshot({
+        projectId,
+        activityCandidatesOnly: true,
+      });
+      assert.deepEqual(
+        projectCandidates.threads.map((t) => [t.id, t.activityRunStatus]),
+        [[activeThreadId, null]],
+      );
+      assert.deepEqual(
+        projectCandidates.archivedThreads.map((t) => [t.id, t.activityRunStatus]),
+        [[archivedThreadId, "waiting"]],
+      );
+
+      const allCandidates = yield* store.getShellSnapshot({ activityCandidatesOnly: true });
+      assert.deepEqual(
+        allCandidates.threads.map((t) => [t.id, t.activityRunStatus]),
+        [
+          [activeThreadId, null],
+          [otherThreadId, null],
+        ],
+      );
+      assert.deepEqual(
+        allCandidates.archivedThreads.map((t) => [t.id, t.activityRunStatus]),
+        [[archivedThreadId, "waiting"]],
+      );
+
+      const fullProject = yield* store.getShellSnapshot({ projectId });
+      assert.sameMembers(
+        fullProject.threads.map((t) => t.id),
+        [activeThreadId, forkThreadId],
+      );
+      assert.sameMembers(
+        fullProject.archivedThreads.map((t) => t.id),
+        [archivedThreadId],
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
 
 it.effect("SQL shells read a subagent family and a worktree's threads", () =>
   Effect.gen(function* () {

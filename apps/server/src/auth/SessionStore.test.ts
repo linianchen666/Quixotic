@@ -1,6 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { EnvironmentId } from "@t3tools/contracts";
+import { AuthSessionId, EnvironmentId } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -679,5 +679,44 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
         expect(revokedClientWebSocket.revokedAt.epochMilliseconds).toBeGreaterThanOrEqual(0);
       }
     }).pipe(Effect.provide(layerSessionStore())),
+  );
+
+  it.effect("verifies whether a session id is active, missing, revoked, or expired", () =>
+    Effect.gen(function* () {
+      const sessions = yield* SessionStore.SessionStore;
+      const active = yield* sessions.issue({ subject: "owner" });
+      const shortLived = yield* sessions.issue({
+        subject: "short-lived",
+        ttl: Duration.seconds(1),
+      });
+
+      yield* sessions.verifyActive(active.sessionId);
+
+      const missingId = AuthSessionId.make("missing-session");
+      const missing = yield* Effect.flip(sessions.verifyActive(missingId));
+      expect(missing._tag).toBe("UnknownSessionTokenError");
+      if (missing._tag === "UnknownSessionTokenError") {
+        expect(missing.sessionId).toBe(missingId);
+      }
+
+      yield* sessions.revoke(active.sessionId);
+      const revoked = yield* Effect.flip(sessions.verifyActive(active.sessionId));
+      expect(revoked._tag).toBe("SessionTokenRevokedError");
+      if (revoked._tag === "SessionTokenRevokedError") {
+        expect(revoked.sessionId).toBe(active.sessionId);
+        expect(revoked.revokedAt.epochMilliseconds).toBeGreaterThanOrEqual(0);
+      }
+
+      yield* TestClock.adjust(Duration.seconds(1));
+      const expired = yield* Effect.flip(sessions.verifyActive(shortLived.sessionId));
+      expect(expired._tag).toBe("SessionTokenExpiredError");
+      if (expired._tag === "SessionTokenExpiredError") {
+        expect(expired.sessionId).toBe(shortLived.sessionId);
+        expect(expired.expiresAt.epochMilliseconds).toBe(shortLived.expiresAt.epochMilliseconds);
+        expect(expired.observedAt.epochMilliseconds).toBeGreaterThanOrEqual(
+          expired.expiresAt.epochMilliseconds,
+        );
+      }
+    }).pipe(Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
   );
 });

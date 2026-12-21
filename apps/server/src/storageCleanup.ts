@@ -1661,8 +1661,9 @@ const make = Effect.gen(function* () {
           if (!eligible) return keep(notDueReason);
           const blockedTaskFolder = yield* blockedSinceCheck();
           if (blockedTaskFolder !== null) return keep(blockedTaskFolder);
+          // Use the same key as TaskFolders even for threads bound to its root or a child.
           return yield* withWorkspaceLease(
-            worktreePath,
+            taskFolder.projectPath,
             Effect.gen(function* () {
               const blockedSinceLease = yield* blockedSinceCheck();
               if (blockedSinceLease !== null) return keep(blockedSinceLease);

@@ -31,6 +31,7 @@ import {
   type OrchestrationV2Checkpoint,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  type ProjectTrackedFolder,
   OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -54,6 +55,7 @@ import * as CheckpointService from "./CheckpointService.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import {
   withCheckpointRestoreReservation,
+  withGitCheckoutLease,
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
@@ -485,6 +487,8 @@ function makeLocalCommandHarness(input: {
   readonly worktreePath?: string;
   readonly worktreesDir?: string;
   readonly workspaceRoot?: string;
+  readonly trackedFolders?: ReadonlyArray<ProjectTrackedFolder>;
+  readonly repositoryRoot?: (cwd: string) => string | null;
   readonly gitWorkflow?: GitWorkflow.GitWorkflowService["Service"];
   readonly fileSystem?: FileSystem.FileSystem;
   readonly runSetup?: ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]["runForThread"];
@@ -1291,7 +1295,7 @@ function makeLocalCommandHarness(input: {
   const resolveRuntimePolicy = vi.fn(
     ({ thread }: Parameters<RuntimePolicy.RuntimePolicyV2Shape["resolve"]>[0]) =>
       Effect.succeed({
-        cwd: thread.worktreePath ?? "/tmp/native-account-command",
+        cwd: thread.worktreePath ?? input.workspaceRoot ?? "/tmp/native-account-project",
         runtimeMode: thread.runtimeMode,
       } as never),
   );
@@ -1394,6 +1398,7 @@ function makeLocalCommandHarness(input: {
           : Layer.succeed(FileSystem.FileSystem, input.fileSystem),
         input.gitWorkflow === undefined
           ? Layer.mock(GitWorkflow.GitWorkflowService)({
+              repositoryRoot: (cwd) => Effect.succeed(input.repositoryRoot?.(cwd) ?? null),
               pruneWorktrees: () => Effect.void,
               listLocalBranchNames: () => Effect.succeed(["feature/restore"]),
               createWorktree,
@@ -1403,6 +1408,7 @@ function makeLocalCommandHarness(input: {
           getById: () =>
             Effect.succeedSome({
               workspaceRoot: input.workspaceRoot ?? "/tmp/native-account-project",
+              trackedFolders: input.trackedFolders ?? [],
             } as never),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
@@ -2018,6 +2024,8 @@ effectIt.effect(
           base: "",
         },
         detached: { tip: baseTip, file: null, upstream: null, base: "main" },
+        // An orphan branch has no commit to start from, so the remote default wins.
+        unborn: { tip: baseTip, file: null, upstream: null, base: "main" },
         "detached-no-remote": { tip: projectTip, file: "project.txt", upstream: null, base: "" },
       } as const;
       // Reuse the workflow across turns so recovery cannot select a cached project branch.
@@ -2038,7 +2046,11 @@ effectIt.effect(
           yield* git(workspaceRoot, ["remote", "rename", "upstream", "origin"]);
           yield* git(workspaceRoot, ["push", "origin", "--delete", "feature/restore"]);
         }
+        if (scenario === "unborn") {
+          yield* git(workspaceRoot, ["switch", "--orphan", "gh-pages"]);
+        }
         if (scenario === "detached-no-remote") {
+          yield* git(workspaceRoot, ["switch", "--detach", "refs/heads/project-current"]);
           yield* git(workspaceRoot, ["remote", "remove", "origin"]);
         }
         yield* fileSystem.remove(worktreePath, { recursive: true });
@@ -3669,4 +3681,212 @@ effectIt.effect("rejects citation expansion before opening a provider session", 
     ]);
     expect(harness.projection().messages[0]?.text).toBe(text);
   }),
+);
+
+effectIt.effect(
+  "allows concurrent shared-checkout turn startups while serializing against branch switches",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-shared-start-lease-" });
+      const repo = path.join(root, "repo");
+      const alias = path.join(root, "alias");
+      yield* fileSystem.makeDirectory(repo, { recursive: true });
+      yield* fileSystem.symlink(repo, alias);
+
+      const firstOpenEntered = yield* Deferred.make<void>();
+      const secondOpenEntered = yield* Deferred.make<void>();
+      const releaseOpens = yield* Deferred.make<void>();
+      const firstTurnEntered = yield* Deferred.make<void>();
+      const releaseFirstTurn = yield* Deferred.make<void>();
+
+      const makeSharedHarness = (entered: Deferred.Deferred<void>) => {
+        const harness = makeLocalCommandHarness({
+          text: "Continue",
+          workspaceRoot: repo,
+          fileSystem,
+          repositoryRoot: (cwd) => (cwd === repo ? repo : null),
+          failReadsAfterRunning: true,
+        });
+        const open = harness.open.getMockImplementation()!;
+        harness.open.mockImplementation(() =>
+          Deferred.succeed(entered, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseOpens)),
+            Effect.andThen(open()),
+          ),
+        );
+        return harness;
+      };
+
+      const first = makeSharedHarness(firstOpenEntered);
+      const second = makeSharedHarness(secondOpenEntered);
+      first.startRootRun.mockImplementation(() =>
+        Deferred.succeed(firstTurnEntered, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseFirstTurn)),
+        ),
+      );
+
+      const firstStart = yield* first.start.pipe(Effect.forkChild({ startImmediately: true }));
+      const secondStart = yield* second.start.pipe(Effect.forkChild({ startImmediately: true }));
+      // Both shared checkout turn startups reach provider open concurrently.
+      yield* Deferred.await(firstOpenEntered);
+      yield* Deferred.await(secondOpenEntered);
+
+      const checkoutEntered = yield* Deferred.make<void>();
+      let checkoutRan = false;
+      const checkout = yield* withGitCheckoutLease(
+        alias,
+        Effect.sync(() => {
+          checkoutRan = true;
+          expect(first.projection().runs.at(-1)?.status).toBe("running");
+          expect(second.projection().runs.at(-1)?.status).toBe("running");
+        }).pipe(Effect.andThen(Deferred.succeed(checkoutEntered, undefined))),
+      ).pipe(Effect.forkChild({ startImmediately: true }));
+
+      expect(checkoutRan).toBe(false);
+      yield* Deferred.succeed(releaseOpens, undefined);
+      // Checkout enters once startup commits running, without waiting for the whole turn to finish.
+      yield* Deferred.await(firstTurnEntered);
+      yield* Deferred.await(checkoutEntered);
+      expect(checkoutRan).toBe(true);
+
+      yield* Deferred.succeed(releaseFirstTurn, undefined);
+      yield* Fiber.join(firstStart);
+      yield* Fiber.join(secondStart);
+      yield* Fiber.join(checkout);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+effectIt.effect(
+  "re-acquires checkout leases when runtime policy adds a folder on a shared checkout",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-retry-checkout-" });
+      const repoA = path.join(root, "repo-a");
+      const repoB = path.join(root, "repo-b");
+      yield* fileSystem.makeDirectory(repoA, { recursive: true });
+      yield* fileSystem.makeDirectory(repoB, { recursive: true });
+
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        workspaceRoot: repoA,
+        fileSystem,
+        repositoryRoot: (cwd) => (cwd === repoA || cwd === repoB ? cwd : null),
+        failReadsAfterRunning: true,
+      });
+      const firstPolicyCalled = yield* Deferred.make<void>();
+      let policyCalls = 0;
+      harness.resolveRuntimePolicy.mockImplementation(({ thread }) =>
+        Effect.sync(() => {
+          policyCalls += 1;
+        }).pipe(
+          Effect.tap(() => Deferred.succeed(firstPolicyCalled, undefined)),
+          Effect.as({
+            cwd: repoA,
+            runtimeMode: thread.runtimeMode,
+            workspace: { folders: [{ path: repoB, name: "repo-b", isGitRepository: true }] },
+          } as never),
+        ),
+      );
+
+      const checkoutEntered = yield* Deferred.make<void>();
+      const releaseCheckout = yield* Deferred.make<void>();
+      const holdRepoB = yield* withGitCheckoutLease(
+        repoB,
+        Deferred.succeed(checkoutEntered, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseCheckout)),
+        ),
+      ).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(checkoutEntered);
+
+      const startup = yield* harness.start.pipe(Effect.forkChild({ startImmediately: true }));
+      // Initial policy resolution sees repoB, releases repoA, and waits on repoB's checkout lease.
+      yield* Deferred.await(firstPolicyCalled);
+      expect(policyCalls).toBe(1);
+      expect(harness.open).not.toHaveBeenCalled();
+
+      yield* Deferred.succeed(releaseCheckout, undefined);
+      yield* Fiber.join(holdRepoB);
+      yield* Fiber.join(startup);
+      expect(harness.open).toHaveBeenCalledOnce();
+      expect(policyCalls).toBe(2);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+effectIt.effect(
+  "excludes branch switches on the enclosing repository when starting in a checkout subfolder symlink",
+  () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-sub-start-lease-" });
+      const repo = path.join(root, "repo");
+      const repoSub = path.join(repo, "apps", "web");
+      const aliasSub = path.join(root, "alias-sub");
+      yield* fileSystem.makeDirectory(repoSub, { recursive: true });
+      yield* fileSystem.symlink(repoSub, aliasSub);
+
+      const checkoutEntered = yield* Deferred.make<void>();
+      const releaseCheckout = yield* Deferred.make<void>();
+      const openEntered = yield* Deferred.make<void>();
+      const releaseOpen = yield* Deferred.make<void>();
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        worktreePath: aliasSub,
+        fileSystem,
+        repositoryRoot: (cwd) =>
+          cwd === aliasSub || cwd === repoSub || cwd === repo ? repo : null,
+        failReadsAfterRunning: true,
+      });
+      const open = harness.open.getMockImplementation()!;
+      harness.open.mockImplementation(() =>
+        Deferred.succeed(openEntered, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseOpen)),
+          Effect.andThen(open()),
+        ),
+      );
+      const recordsRead = yield* Deferred.make<void>();
+      const readRecords = harness.getThreadRecords.getMockImplementation()!;
+      harness.getThreadRecords.mockImplementationOnce((id, fields, filter) =>
+        Deferred.succeed(recordsRead, undefined).pipe(
+          Effect.andThen(readRecords(id, fields, filter)),
+        ),
+      );
+
+      const holdRepo = yield* withGitCheckoutLease(
+        repo,
+        Deferred.succeed(checkoutEntered, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseCheckout)),
+        ),
+      ).pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(checkoutEntered);
+
+      const startup = yield* harness.start.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(recordsRead);
+      expect(harness.open).not.toHaveBeenCalled();
+
+      yield* Deferred.succeed(releaseCheckout, undefined);
+      yield* Fiber.join(holdRepo);
+      yield* Deferred.await(openEntered);
+
+      // While startup holds the enclosing repository lease, a checkout switch on repo waits.
+      let laterCheckoutRan = false;
+      const laterCheckout = yield* withGitCheckoutLease(
+        repo,
+        Effect.sync(() => {
+          laterCheckoutRan = true;
+          expect(harness.projection().runs.at(-1)?.status).toBe("running");
+        }),
+      ).pipe(Effect.forkChild({ startImmediately: true }));
+      expect(laterCheckoutRan).toBe(false);
+
+      yield* Deferred.succeed(releaseOpen, undefined);
+      yield* Fiber.join(startup);
+      yield* Fiber.join(laterCheckout);
+      expect(laterCheckoutRan).toBe(true);
+      expect(harness.open).toHaveBeenCalledOnce();
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

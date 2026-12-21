@@ -20,13 +20,16 @@ import {
   AuthTerminalOperateScope,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  ORCHESTRATION_V2_WS_METHODS,
   EnvironmentId,
   EventId,
+  GitCommandError,
   GitManagerError,
   VcsProcessSpawnError,
   MessageId,
   mcpClientScopes,
   ProjectId,
+  TaskFolderError,
   ThreadId,
   TurnItemId,
   ProviderDriverKind,
@@ -1948,8 +1951,7 @@ it.effect(
               Effect.sync(() => seen.push(options.projectCommands)).pipe(
                 Effect.as({ worktree: { path: "/repo-worktrees/feature", refName: "feature" } }),
               ),
-            removeIfTaskFolder: (input) =>
-              Effect.sync(() => seen.push(input.projectCommands)).pipe(Effect.as(true)),
+            removeWorktree: (input) => Effect.sync(() => seen.push(input.projectCommands)),
           }),
           Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
             refreshStatus: () => Effect.die("unused"),
@@ -2023,6 +2025,147 @@ it.effect(
         ),
       ),
     ),
+);
+
+it.effect("vcs.removeWorktree forwards to TaskFolders.removeWorktree and maps errors", () =>
+  Effect.gen(function* () {
+    const browser = yield* ServerBrowser.ServerBrowser;
+    const seen: Array<{
+      readonly cwd: string;
+      readonly path: string;
+      readonly force: boolean;
+      readonly projectCommands: TaskFolders.ProjectCommandsNow;
+    }> = [];
+    let outcome: Effect.Effect<void, TaskFolderError | GitCommandError> = Effect.void;
+    const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
+    const refreshed = yield* Deferred.make<string>();
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(TaskFolders.TaskFolders)({
+        worktreeThreadIds: (path) =>
+          Effect.succeed(path === "/repo-worktrees/in-use" ? [ThreadId.make("thread:alias")] : []),
+        removeWorktree: (input) =>
+          Effect.sync(() => {
+            seen.push(input);
+          }).pipe(Effect.andThen(Effect.suspend(() => outcome))),
+      }),
+      Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
+        refreshLocalStatus: (cwd) =>
+          Deferred.succeed(refreshed, cwd).pipe(
+            Effect.andThen(
+              Effect.fail(new GitManagerError({ operation: "refresh", cwd, detail: "unused" })),
+            ),
+          ),
+      }),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    );
+    const scopes = [
+      AuthSourceControlWriteScope,
+      AuthOrchestrationOperateScope,
+      AuthOrchestrationReadScope,
+    ] as const;
+    const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
+      ...WS_RPC_SERVER_OPTIONS,
+      onFromServer: (response) =>
+        response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
+    }).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("remove-worktree-test"),
+            subject: "remove-worktree-test",
+            method: "browser-session-cookie",
+            scopes: [...scopes],
+          },
+          browser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+      ),
+    );
+
+    const request = (id: string, payload: { cwd: string; path: string; force?: boolean }) =>
+      server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId(id),
+        tag: WS_METHODS.vcsRemoveWorktree,
+        payload,
+        headers: Headers.empty,
+      });
+
+    yield* server.write(0, {
+      _tag: "Request",
+      id: RpcMessage.RequestId("preflight"),
+      tag: ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds,
+      payload: { worktreePath: "/repo-worktrees/in-use" },
+      headers: Headers.empty,
+    });
+    const preflight = yield* Queue.take(exits);
+    assert.deepEqual(Exit.isSuccess(preflight) ? preflight.value : preflight, {
+      threadIds: [ThreadId.make("thread:alias")],
+    });
+
+    yield* request("ok", { cwd: "/repo", path: "/repo-worktrees/feature", force: true });
+    assert.isTrue(Exit.isSuccess(yield* Queue.take(exits)));
+    assert.equal(yield* Deferred.await(refreshed), "/repo-worktrees/feature");
+    assert.deepEqual(seen, [
+      {
+        cwd: "/repo",
+        path: "/repo-worktrees/feature",
+        force: true,
+        projectCommands: "permitted",
+      },
+    ]);
+
+    outcome = Effect.fail(
+      new TaskFolderError({
+        operation: "remove",
+        detail: "The worktree is still used by a thread.",
+      }),
+    );
+    yield* request("task-folder-error", { cwd: "/repo", path: "/repo-worktrees/in-use" });
+    const mappedExit = yield* Queue.take(exits);
+    assert.deepEqual(
+      Exit.isFailure(mappedExit) ? Cause.squash(mappedExit.cause) : mappedExit,
+      new GitCommandError({
+        operation: "TaskFolders.remove",
+        command: "git worktree remove",
+        cwd: "/repo",
+        detail: "The worktree is still used by a thread.",
+      }),
+    );
+
+    const gitError = new GitCommandError({
+      operation: "GitVcsDriver.removeWorktree",
+      command: "git worktree remove",
+      cwd: "/repo",
+      detail: "contains modified or untracked files",
+    });
+    outcome = Effect.fail(gitError);
+    yield* request("git-error", { cwd: "/repo", path: "/repo-worktrees/dirty" });
+    const passthroughExit = yield* Queue.take(exits);
+    assert.deepEqual(
+      Exit.isFailure(passthroughExit) ? Cause.squash(passthroughExit.cause) : passthroughExit,
+      gitError,
+    );
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.fresh(layerConfigSources),
+        Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+        Layer.mock(ServerBrowser.ServerBrowser)({}),
+      ),
+    ),
+    Effect.scoped,
+  ),
 );
 
 it.effect(
@@ -3172,5 +3315,178 @@ it.effect("a session that can only read sees a workflow run but cannot steer it"
       Array.from({ length: 3 }, () => "EnvironmentAuthorizationError"),
     );
     assert.deepEqual(calls, []);
+  }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect("defers assertCheckoutIdle to GitWorkflowService beforeCheckout for switching RPCs", () =>
+  Effect.gen(function* () {
+    const events: Array<string> = [];
+    const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
+    const projectId = ProjectId.make("project-busy-checkout");
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(TaskFolders.TaskFolders)({ find: () => Effect.succeed(null) }),
+      Layer.mock(GitWorkflowService.GitWorkflowService)({
+        repositoryRoot: (cwd) => Effect.succeed(cwd),
+        switchRef: (_input, options) =>
+          Effect.sync(() => {
+            events.push(`switchRef:${options?.beforeCheckout !== undefined}`);
+          }).pipe(
+            Effect.andThen(options?.beforeCheckout ?? Effect.void),
+            Effect.as({ refName: "feature/a" }),
+          ),
+        createRef: (input, options) =>
+          Effect.sync(() => {
+            events.push(
+              `createRef:${Boolean(input.switchRef)}:${options?.beforeCheckout !== undefined}`,
+            );
+          }).pipe(
+            Effect.andThen(options?.beforeCheckout ?? Effect.void),
+            Effect.as({ refName: input.refName }),
+          ),
+        preparePullRequestThread: (input, options) =>
+          Effect.sync(() => {
+            events.push(`prepare:${input.mode}:${options?.beforeCheckout !== undefined}`);
+          }).pipe(Effect.andThen(options?.beforeCheckout ?? Effect.void), Effect.as({} as never)),
+      }),
+      Layer.mock(ProjectService.ProjectService)({
+        snapshot: Effect.succeed({
+          projects: [{ id: projectId, workspaceRoot: "/repo", trackedFolders: [] }],
+        } as never),
+      }),
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        getShellSnapshot: () =>
+          Effect.sync(() => {
+            events.push("assertCheckoutIdle");
+            return {
+              threads: [
+                {
+                  id: ThreadId.make("thread-busy"),
+                  title: "busy thread",
+                  projectId,
+                  worktreePath: null,
+                  activityRunStatus: "running",
+                },
+              ],
+              archivedThreads: [],
+            } as never;
+          }),
+      }),
+      Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
+        refreshStatus: () =>
+          Effect.fail(
+            new GitManagerError({ operation: "refresh", cwd: "/repo", detail: "unused" }),
+          ),
+        refreshAfterCheckout: () => Effect.void,
+      }),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    );
+    const server = yield* RpcServer.makeNoSerialization(WsRpcGroup, {
+      ...WS_RPC_SERVER_OPTIONS,
+      onFromServer: (response) =>
+        response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
+    }).pipe(
+      Effect.provide(
+        layerWsRpc(
+          {
+            sessionId: AuthSessionId.make("checkout-guard-test"),
+            subject: "checkout-guard-test",
+            method: "browser-session-cookie",
+            scopes: [AuthSourceControlWriteScope],
+          },
+          yield* ServerBrowser.ServerBrowser,
+          () => Effect.void,
+          { secretReferences: true },
+        ).pipe(
+          Layer.provide(services),
+          Layer.merge(RpcAuthorization.layer([AuthSourceControlWriteScope])),
+        ),
+      ),
+    );
+
+    const request = (id: string) => ({
+      _tag: "Request" as const,
+      id: RpcMessage.RequestId(id),
+      headers: Headers.empty,
+    });
+
+    yield* server.write(0, {
+      ...request("1"),
+      tag: WS_METHODS.vcsSwitchRef,
+      payload: {
+        cwd: "/repo",
+        refName: "feature/a",
+      },
+    });
+    const switchExit = yield* Queue.take(exits);
+    yield* server.write(0, {
+      ...request("2"),
+      tag: WS_METHODS.vcsCreateRef,
+      payload: {
+        cwd: "/repo",
+        refName: "feature/b",
+        switchRef: true,
+      },
+    });
+    const createSwitchExit = yield* Queue.take(exits);
+    yield* server.write(0, {
+      ...request("3"),
+      tag: WS_METHODS.vcsCreateRef,
+      payload: {
+        cwd: "/repo",
+        refName: "feature/c",
+        switchRef: false,
+      },
+    });
+    const createNoSwitchExit = yield* Queue.take(exits);
+    yield* server.write(0, {
+      ...request("4"),
+      tag: WS_METHODS.gitPreparePullRequestThread,
+      payload: {
+        cwd: "/repo",
+        reference: "#42",
+        mode: "local",
+      },
+    });
+    const prepareLocalExit = yield* Queue.take(exits);
+    yield* server.write(0, {
+      ...request("5"),
+      tag: WS_METHODS.gitPreparePullRequestThread,
+      payload: {
+        cwd: "/repo",
+        reference: "#42",
+        mode: "worktree",
+      },
+    });
+    const prepareWorktreeExit = yield* Queue.take(exits);
+
+    for (const exit of [switchExit, createSwitchExit, prepareLocalExit]) {
+      if (Exit.isSuccess(exit)) return assert.fail("Checkout should be blocked");
+      const failure = Cause.squash(exit.cause);
+      assert.instanceOf(failure, GitCommandError);
+      assert.include(failure.detail, "'busy thread' is still working");
+    }
+    assert.isTrue(Exit.isSuccess(createNoSwitchExit));
+    assert.isTrue(Exit.isSuccess(prepareWorktreeExit));
+
+    // Each switching RPC reaches GitWorkflowService BEFORE running assertCheckoutIdle inside beforeCheckout.
+    assert.deepEqual(events, [
+      "switchRef:true",
+      "assertCheckoutIdle",
+      "createRef:true:true",
+      "assertCheckoutIdle",
+      "createRef:false:false",
+      "prepare:local:true",
+      "assertCheckoutIdle",
+      "prepare:worktree:false",
+    ]);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );

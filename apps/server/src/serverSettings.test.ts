@@ -232,6 +232,258 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       }),
     ).pipe(Effect.provide(layerServerSettings())),
   );
+  it.effect(
+    "drops a removed custom instance's overrides, model selections, and preferences while keeping built-in defaults",
+    () =>
+      Effect.sync(() => {
+        const gone = ProviderInstanceId.make("codex_work");
+        const kept = ProviderInstanceId.make("codex_home");
+        const projectA = ProjectId.make("project-a");
+        const projectB = ProjectId.make("project-b");
+        const goneSelection = createModelSelection(gone, "gpt-5.4");
+        const keptSelection = createModelSelection(kept, "sol");
+        const next = ServerSettingsModule.applyProviderInstanceMutation(
+          {
+            ...DEFAULT_SERVER_SETTINGS,
+            providerInstances: {
+              [gone]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+              [kept]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+            },
+            defaultModelSelection: goneSelection,
+            fallbackModelSelection: goneSelection,
+            sourceControlWriterModelSelection: goneSelection,
+            reviewGuideModelSelection: goneSelection,
+            speechPostProcessingModelSelection: goneSelection,
+            textGenerationModelSelection: goneSelection,
+            favorites: [
+              { provider: gone, model: "gpt-5.4" },
+              { provider: kept, model: "sol" },
+            ],
+            providerModelPreferences: {
+              [gone]: { hiddenModels: ["o3"], modelOrder: ["gpt-5.4"] },
+              [kept]: { hiddenModels: ["astra"], modelOrder: [] },
+            },
+            projectSettingsOverrides: {
+              [projectA]: {
+                providerInstances: { [gone]: { enabled: false }, [kept]: { enabled: false } },
+                defaultModelSelection: goneSelection,
+                textGenerationModelSelection: goneSelection,
+                sourceControlWriterModelSelection: goneSelection,
+                reviewGuideModelSelection: goneSelection,
+              },
+              [projectB]: {
+                providerInstances: { [kept]: { enabled: true } },
+                defaultModelSelection: keptSelection,
+                textGenerationModelSelection: keptSelection,
+                sourceControlWriterModelSelection: keptSelection,
+                reviewGuideModelSelection: keptSelection,
+              },
+            },
+          },
+          { operation: "remove", instanceId: gone },
+        );
+        assert.isUndefined(next.providerInstances[gone]);
+        assert.isDefined(next.providerInstances[kept]);
+        assert.strictEqual(next.defaultModelSelection, null);
+        assert.strictEqual(next.fallbackModelSelection, null);
+        assert.strictEqual(next.sourceControlWriterModelSelection, null);
+        assert.strictEqual(next.reviewGuideModelSelection, null);
+        assert.strictEqual(next.speechPostProcessingModelSelection, null);
+        assert.deepEqual(
+          next.textGenerationModelSelection,
+          DEFAULT_SERVER_SETTINGS.textGenerationModelSelection,
+        );
+        assert.deepEqual(next.favorites, [{ provider: kept, model: "sol" }]);
+        assert.deepEqual(next.providerModelPreferences, {
+          [kept]: { hiddenModels: ["astra"], modelOrder: [] },
+        });
+        assert.deepEqual(next.projectSettingsOverrides[projectA]?.providerInstances, {
+          [kept]: { enabled: false },
+        });
+        assert.isUndefined(next.projectSettingsOverrides[projectA]?.defaultModelSelection);
+        assert.isUndefined(next.projectSettingsOverrides[projectA]?.textGenerationModelSelection);
+        assert.isUndefined(
+          next.projectSettingsOverrides[projectA]?.sourceControlWriterModelSelection,
+        );
+        assert.isUndefined(next.projectSettingsOverrides[projectA]?.reviewGuideModelSelection);
+        assert.deepEqual(next.projectSettingsOverrides[projectB], {
+          providerInstances: { [kept]: { enabled: true } },
+          defaultModelSelection: keptSelection,
+          textGenerationModelSelection: keptSelection,
+          sourceControlWriterModelSelection: keptSelection,
+          reviewGuideModelSelection: keptSelection,
+        });
+
+        const unmigrated = ServerSettingsModule.applyProviderInstanceMutation(
+          {
+            ...DEFAULT_SERVER_SETTINGS,
+            providerInstances: { [gone]: { driver: ProviderDriverKind.make("codex") } },
+            favorites: null,
+            providerModelPreferences: null,
+          },
+          { operation: "remove", instanceId: gone },
+        );
+        assert.strictEqual(unmigrated.favorites, null);
+        assert.strictEqual(unmigrated.providerModelPreferences, null);
+
+        const builtIn = ProviderInstanceId.make("codex");
+        const builtInSelection = createModelSelection(builtIn, "gpt-5.4");
+        const reset = ServerSettingsModule.applyProviderInstanceMutation(
+          {
+            ...DEFAULT_SERVER_SETTINGS,
+            providerInstances: { [builtIn]: { driver: ProviderDriverKind.make("codex") } },
+            defaultModelSelection: builtInSelection,
+            fallbackModelSelection: builtInSelection,
+            sourceControlWriterModelSelection: builtInSelection,
+            reviewGuideModelSelection: builtInSelection,
+            speechPostProcessingModelSelection: builtInSelection,
+            textGenerationModelSelection: builtInSelection,
+            favorites: [{ provider: builtIn, model: "gpt-5.4" }],
+            providerModelPreferences: {
+              [builtIn]: { hiddenModels: ["o3"], modelOrder: ["gpt-5.4"] },
+            },
+            projectSettingsOverrides: {
+              [projectA]: {
+                providerInstances: { [builtIn]: { enabled: false } },
+                defaultModelSelection: builtInSelection,
+                textGenerationModelSelection: builtInSelection,
+                sourceControlWriterModelSelection: builtInSelection,
+                reviewGuideModelSelection: builtInSelection,
+              },
+            },
+          },
+          { operation: "remove", instanceId: builtIn },
+        );
+        assert.isUndefined(reset.providerInstances[builtIn]);
+        assert.deepEqual(reset.defaultModelSelection, builtInSelection);
+        assert.deepEqual(reset.fallbackModelSelection, builtInSelection);
+        assert.deepEqual(reset.sourceControlWriterModelSelection, builtInSelection);
+        assert.deepEqual(reset.reviewGuideModelSelection, builtInSelection);
+        assert.deepEqual(reset.speechPostProcessingModelSelection, builtInSelection);
+        assert.deepEqual(reset.textGenerationModelSelection, builtInSelection);
+        assert.deepEqual(reset.favorites, [{ provider: builtIn, model: "gpt-5.4" }]);
+        assert.deepEqual(reset.providerModelPreferences, {
+          [builtIn]: { hiddenModels: ["o3"], modelOrder: ["gpt-5.4"] },
+        });
+        assert.deepEqual(reset.projectSettingsOverrides[projectA], {
+          providerInstances: { [builtIn]: { enabled: false } },
+          defaultModelSelection: builtInSelection,
+          textGenerationModelSelection: builtInSelection,
+          sourceControlWriterModelSelection: builtInSelection,
+          reviewGuideModelSelection: builtInSelection,
+        });
+      }),
+  );
+  it.effect(
+    "removing a custom provider instance clears persisted references, preserves unknown keys, and avoids reuse leaks",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const removed = ProviderInstanceId.make("pi_work");
+        const kept = ProviderInstanceId.make("codex_home");
+        const projectId = ProjectId.make("project-a");
+        const removedSelection = createModelSelection(removed, "anthropic/claude-fable-5-2");
+        yield* fs.writeFileString(
+          config.settingsPath,
+          `{ "projectSettingsOverrides": { "project-a": { "addedByNewerServer": 3 } } }`,
+        );
+        yield* service.updateProviderInstance({
+          operation: "create",
+          instanceId: removed,
+          instance: { driver: ProviderDriverKind.make("pi"), enabled: true },
+        });
+        yield* service.updateProviderInstance({
+          operation: "create",
+          instanceId: kept,
+          instance: { driver: ProviderDriverKind.make("codex"), enabled: true },
+        });
+        const loaded = yield* service.getSettings;
+        yield* service.updateSettings({
+          defaultModelSelection: removedSelection,
+          fallbackModelSelection: removedSelection,
+          sourceControlWriterModelSelection: removedSelection,
+          reviewGuideModelSelection: removedSelection,
+          speechPostProcessingModelSelection: removedSelection,
+          textGenerationModelSelection: removedSelection,
+          favorites: [
+            { provider: removed, model: "anthropic/claude-fable-5-2" },
+            { provider: kept, model: "sol" },
+          ],
+          providerModelPreferences: {
+            [removed]: { hiddenModels: ["openai/o3"], modelOrder: ["anthropic/claude-fable-5-2"] },
+            [kept]: { hiddenModels: ["astra"], modelOrder: [] },
+          },
+          projectSettingsOverrides: {
+            [projectId]: {
+              ...loaded.projectSettingsOverrides[projectId],
+              providerInstances: { [removed]: { enabled: false }, [kept]: { enabled: false } },
+              defaultModelSelection: removedSelection,
+              textGenerationModelSelection: removedSelection,
+              sourceControlWriterModelSelection: removedSelection,
+              reviewGuideModelSelection: removedSelection,
+            },
+          },
+        });
+
+        const settings = yield* service.updateProviderInstance({
+          operation: "remove",
+          instanceId: removed,
+        });
+
+        assert.isUndefined(settings.providerInstances[removed]);
+        assert.isDefined(settings.providerInstances[kept]);
+        assert.strictEqual(settings.defaultModelSelection, null);
+        assert.strictEqual(settings.fallbackModelSelection, null);
+        assert.strictEqual(settings.sourceControlWriterModelSelection, null);
+        assert.strictEqual(settings.reviewGuideModelSelection, null);
+        assert.strictEqual(settings.speechPostProcessingModelSelection, null);
+        assert.deepEqual(
+          settings.textGenerationModelSelection,
+          DEFAULT_SERVER_SETTINGS.textGenerationModelSelection,
+        );
+        assert.deepEqual(settings.favorites, [{ provider: kept, model: "sol" }]);
+        assert.deepEqual(settings.providerModelPreferences, {
+          [kept]: { hiddenModels: ["astra"], modelOrder: [] },
+        });
+        assert.deepEqual(settings.projectSettingsOverrides[projectId]?.providerInstances, {
+          [kept]: { enabled: false },
+        });
+        assert.isUndefined(settings.projectSettingsOverrides[projectId]?.defaultModelSelection);
+        assert.isUndefined(
+          settings.projectSettingsOverrides[projectId]?.textGenerationModelSelection,
+        );
+        assert.isUndefined(
+          settings.projectSettingsOverrides[projectId]?.sourceControlWriterModelSelection,
+        );
+        assert.isUndefined(settings.projectSettingsOverrides[projectId]?.reviewGuideModelSelection);
+
+        const persisted = JSON.parse(yield* fs.readFileString(config.settingsPath));
+        assert.deepEqual(persisted.projectSettingsOverrides, {
+          [projectId]: {
+            addedByNewerServer: 3,
+            providerInstances: { [kept]: { enabled: false } },
+          },
+        });
+
+        const recreated = yield* service.updateProviderInstance({
+          operation: "create",
+          instanceId: removed,
+          instance: { driver: ProviderDriverKind.make("pi"), enabled: true },
+        });
+        assert.isTrue(recreated.providerInstances[removed]?.enabled);
+        assert.isUndefined(
+          recreated.projectSettingsOverrides[projectId]?.providerInstances?.[removed],
+        );
+        assert.isUndefined(recreated.projectSettingsOverrides[projectId]?.defaultModelSelection);
+        assert.strictEqual(recreated.defaultModelSelection, null);
+        assert.deepEqual(recreated.favorites, [{ provider: kept, model: "sol" }]);
+        assert.deepEqual(recreated.providerModelPreferences, {
+          [kept]: { hiddenModels: ["astra"], modelOrder: [] },
+        });
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
   it.effect("migrates saved token delivery to paragraph buffering without resetting settings", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;

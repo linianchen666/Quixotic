@@ -1877,6 +1877,13 @@ export const layerWsRpc = (
           .refreshStatus(cwd)
           .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid);
 
+      const captureBeforeCheckout = (operation: string, cwd: string) =>
+        Effect.context<Effect.Services<ReturnType<typeof assertCheckoutIdle>>>().pipe(
+          Effect.map((services) =>
+            assertCheckoutIdle(operation, cwd).pipe(Effect.provide(services)),
+          ),
+        );
+
       const getOrchestrationV2ArchivedShellSnapshot = Effect.gen(function* () {
         const { threads, projects, snapshotSequence } = yield* loadShellSnapshotParts({
           sql,
@@ -1908,9 +1915,7 @@ export const layerWsRpc = (
       // Rows the shell can omit, read with the same snapshot sequence the shell uses.
       const readOmittableShellRows = Effect.fn("ws.orchestrationV2.readOmittableShellRows")(
         function* (
-          options:
-            | { readonly location: "active"; readonly familyOf: ThreadId }
-            | { readonly worktreePath: string },
+          options: { readonly location: "active"; readonly familyOf: ThreadId },
           message: string,
         ) {
           const { threads, snapshotSequence } = yield* loadShellSnapshotParts({
@@ -2106,11 +2111,16 @@ export const layerWsRpc = (
             ),
           ),
         [ORCHESTRATION_V2_WS_METHODS.getWorktreeThreadIds]: (input) =>
-          // Archived threads still own their checkout, so they keep the worktree too.
-          readOmittableShellRows(
-            { worktreePath: input.worktreePath },
-            "Failed to load the worktree's threads",
-          ).pipe(Effect.map(({ threads }) => ({ threadIds: threads.map((thread) => thread.id) }))),
+          taskFolders.worktreeThreadIds(input.worktreePath).pipe(
+            Effect.map((threadIds) => ({ threadIds })),
+            Effect.mapError(
+              (cause) =>
+                new OrchestrationV2GetShellSnapshotError({
+                  message: "Failed to load the worktree's threads",
+                  cause,
+                }),
+            ),
+          ),
         [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: (input) =>
           Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
             Effect.andThen(
@@ -3204,61 +3214,81 @@ export const layerWsRpc = (
             }),
           ),
         [WS_METHODS.gitRunStackedAction]: (input) =>
-          Stream.callback<GitActionProgressEvent, GitManagerServiceError>((queue) =>
-            gitWorkflow
-              .runStackedAction(input, {
-                actionId: input.actionId,
-                progressReporter: {
-                  publish: (event) => Queue.offer(queue, event).pipe(Effect.asVoid),
-                },
-              })
-              .pipe(
-                Effect.matchCauseEffect({
-                  // Earlier steps (branch, commit) may have landed before the failing one.
-                  onFailure: (cause) =>
-                    refreshGitStatus(input.cwd).pipe(Effect.andThen(Queue.failCause(queue, cause))),
-                  onSuccess: (result) =>
-                    (input.threadId === undefined
-                      ? Effect.void
-                      : linkCreatedPullRequest({
-                          threadId: input.threadId,
-                          cwd: input.cwd,
-                          result,
-                          commandId: serverCommandId("pr-created-link"),
-                        }).pipe(
-                          Effect.provideService(Orchestrator.OrchestratorV2, orchestrationEngine),
-                          Effect.provideService(ProjectService.ProjectService, projectService),
-                          Effect.provideService(
-                            RepositoryIdentityResolver.RepositoryIdentityResolver,
-                            repositoryIdentityResolver,
+          Stream.unwrap(
+            captureBeforeCheckout("GitWorkflowService.runStackedAction", input.cwd).pipe(
+              Effect.map((beforeCheckout) =>
+                Stream.callback<GitActionProgressEvent, GitManagerServiceError>((queue) =>
+                  gitWorkflow
+                    .runStackedAction(input, {
+                      actionId: input.actionId,
+                      progressReporter: {
+                        publish: (event) => Queue.offer(queue, event).pipe(Effect.asVoid),
+                      },
+                      // Checked once the branch name is ready: preparing it can take a while.
+                      beforeCheckout,
+                    })
+                    .pipe(
+                      Effect.matchCauseEffect({
+                        // Earlier steps (branch, commit) may have landed before the failing one.
+                        onFailure: (cause) =>
+                          refreshGitStatus(input.cwd).pipe(
+                            Effect.andThen(Queue.failCause(queue, cause)),
                           ),
-                        )
-                    ).pipe(
-                      Effect.andThen(
-                        refreshPushedPullRequests(input, result).pipe(
-                          Effect.provideService(Orchestrator.OrchestratorV2, orchestrationEngine),
-                          Effect.provideService(ProjectStore.ProjectStoreV2, projectStore),
-                          Effect.provideService(
-                            PullRequestService.PullRequestService,
-                            pullRequests,
+                        onSuccess: (result) =>
+                          (input.threadId === undefined
+                            ? Effect.void
+                            : linkCreatedPullRequest({
+                                threadId: input.threadId,
+                                cwd: input.cwd,
+                                result,
+                                commandId: serverCommandId("pr-created-link"),
+                              }).pipe(
+                                Effect.provideService(
+                                  Orchestrator.OrchestratorV2,
+                                  orchestrationEngine,
+                                ),
+                                Effect.provideService(
+                                  ProjectService.ProjectService,
+                                  projectService,
+                                ),
+                                Effect.provideService(
+                                  RepositoryIdentityResolver.RepositoryIdentityResolver,
+                                  repositoryIdentityResolver,
+                                ),
+                              )
+                          ).pipe(
+                            Effect.andThen(
+                              refreshPushedPullRequests(input, result).pipe(
+                                Effect.provideService(
+                                  Orchestrator.OrchestratorV2,
+                                  orchestrationEngine,
+                                ),
+                                Effect.provideService(ProjectStore.ProjectStoreV2, projectStore),
+                                Effect.provideService(
+                                  PullRequestService.PullRequestService,
+                                  pullRequests,
+                                ),
+                              ),
+                            ),
+                            Effect.andThen(refreshGitStatus(input.cwd)),
+                            Effect.andThen(Queue.end(queue).pipe(Effect.asVoid)),
                           ),
-                        ),
-                      ),
-                      Effect.andThen(refreshGitStatus(input.cwd)),
-                      Effect.andThen(Queue.end(queue).pipe(Effect.asVoid)),
+                      }),
                     ),
-                }),
+                ),
               ),
+            ),
           ),
         [WS_METHODS.gitResolvePullRequest]: (input) => gitWorkflow.resolvePullRequest(input),
         [WS_METHODS.gitPreparePullRequestThread]: (input) =>
           (input.mode === "local"
-            ? assertCheckoutIdle("GitWorkflowService.preparePullRequestThread", input.cwd)
-            : Effect.void
-          ).pipe(
-            Effect.andThen(gitWorkflow.preparePullRequestThread(input)),
-            Effect.tap(() => refreshGitStatus(input.cwd)),
-          ),
+            ? captureBeforeCheckout("GitWorkflowService.preparePullRequestThread", input.cwd).pipe(
+                Effect.flatMap((beforeCheckout) =>
+                  gitWorkflow.preparePullRequestThread(input, { beforeCheckout }),
+                ),
+              )
+            : gitWorkflow.preparePullRequestThread(input)
+          ).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
         [WS_METHODS.vcsListRefs]: (input) => gitWorkflow.listRefs(input),
         [WS_METHODS.vcsCreateWorktree]: (input) =>
           // A project that tracks repositories gets a task folder, as its new worktree threads do.
@@ -3279,21 +3309,23 @@ export const layerWsRpc = (
             Effect.tap(() => refreshGitStatus(input.cwd)),
           ),
         [WS_METHODS.vcsRemoveWorktree]: (input) =>
-          // A thread's worktree may be a task folder: its repositories' worktrees go with it.
           taskFolders
-            .removeIfTaskFolder({ path: input.path, force: input.force === true, projectCommands })
+            .removeWorktree({
+              cwd: input.cwd,
+              path: input.path,
+              force: input.force === true,
+              projectCommands,
+            })
             .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new GitCommandError({
-                    operation: "TaskFolders.remove",
-                    command: "git worktree remove",
-                    cwd: input.cwd,
-                    detail: cause.detail,
-                  }),
-              ),
-              Effect.flatMap((removed) =>
-                removed ? Effect.void : gitWorkflow.removeWorktree(input),
+              Effect.mapError((cause) =>
+                cause._tag === "TaskFolderError"
+                  ? new GitCommandError({
+                      operation: "TaskFolders.remove",
+                      command: "git worktree remove",
+                      cwd: input.cwd,
+                      detail: cause.detail,
+                    })
+                  : cause,
               ),
               // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
               // second refresh would queue behind this one and reread an unchanged repository.
@@ -3306,10 +3338,13 @@ export const layerWsRpc = (
             ),
         [WS_METHODS.vcsCreateRef]: (input) =>
           (input.switchRef
-            ? assertCheckoutIdle("GitWorkflowService.createRef", input.cwd)
-            : Effect.void
+            ? captureBeforeCheckout("GitWorkflowService.createRef", input.cwd).pipe(
+                Effect.flatMap((beforeCheckout) =>
+                  gitWorkflow.createRef(input, { beforeCheckout }),
+                ),
+              )
+            : gitWorkflow.createRef(input)
           ).pipe(
-            Effect.andThen(gitWorkflow.createRef(input)),
             Effect.tap(() =>
               input.switchRef
                 ? vcsStatusBroadcaster.refreshAfterCheckout(input.cwd)
@@ -3317,8 +3352,8 @@ export const layerWsRpc = (
             ),
           ),
         [WS_METHODS.vcsSwitchRef]: (input) =>
-          assertCheckoutIdle("GitWorkflowService.switchRef", input.cwd).pipe(
-            Effect.andThen(gitWorkflow.switchRef(input)),
+          captureBeforeCheckout("GitWorkflowService.switchRef", input.cwd).pipe(
+            Effect.flatMap((beforeCheckout) => gitWorkflow.switchRef(input, { beforeCheckout })),
             Effect.tap(() => vcsStatusBroadcaster.refreshAfterCheckout(input.cwd)),
           ),
         [WS_METHODS.vcsInit]: (input) =>

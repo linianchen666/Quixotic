@@ -1,28 +1,151 @@
+// @effect-diagnostics nodeBuiltinImport:off -- lease wrappers do not require FileSystem/Path services
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 
-const leases = new Map<string, { semaphore: Semaphore.Semaphore; users: number }>();
+const EXCLUSIVE = Number.MAX_SAFE_INTEGER;
 
+// Resolve symlinks on the nearest existing ancestor so symlinked parents and
+// removed-then-recreated checkouts share one semaphore key across callers.
+const canonicalizeLeaseKey = async (cwd: string) => {
+  let candidate = cwd;
+  const missingSuffix: Array<string> = [];
+  let links = 0;
+  while (true) {
+    try {
+      const ancestor = await NodeFSP.realpath(candidate);
+      // After missing/.. the next component may be a symlink. Resolve it before any later "..".
+      const up = missingSuffix.indexOf("..");
+      const rest = up < 0 ? [] : missingSuffix.splice(up + 1);
+      const resolved = NodePath.resolve(ancestor, ...missingSuffix);
+      if (rest.length === 0) return resolved;
+      candidate = [resolved, ...rest].join(NodePath.sep);
+      missingSuffix.length = 0;
+      continue;
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException | undefined)?.code !== "ENOENT") {
+        break;
+      }
+    }
+    const linkPath = candidate.replace(NodePath.sep === "/" ? /\/+$/ : /[/\\]+$/, "");
+    const parent = NodePath.dirname(linkPath);
+    if (!linkPath || parent === linkPath) break;
+    const target = await NodeFSP.readlink(linkPath).catch(() => undefined);
+    if (target !== undefined) {
+      if (++links > 40) break;
+      // Let the filesystem follow symlinks before interpreting any ".." components.
+      candidate = NodePath.isAbsolute(target) ? target : `${parent}${NodePath.sep}${target}`;
+    } else {
+      missingSuffix.unshift(NodePath.basename(linkPath));
+      candidate = parent;
+    }
+  }
+  return NodePath.resolve(cwd);
+};
+
+// Share only in-flight lookups so a later turn cannot race a checkout to the
+// same semaphore, and a subsequent operation can still observe a changed link.
+const pendingKeys = new Map<string, Promise<string>>();
+const leaseKey = (cwd: string) =>
+  Effect.promise(() => {
+    const pending = pendingKeys.get(cwd);
+    if (pending) return pending;
+    const key = canonicalizeLeaseKey(cwd).finally(() => pendingKeys.delete(cwd));
+    pendingKeys.set(cwd, key);
+    return key;
+  });
+
+const withCanonicalKey = <A, E, R>(
+  cwd: string,
+  run: (key: string) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  HostProcess.isWindows.pipe(
+    Effect.flatMap((isWindows) =>
+      leaseKey(cwd).pipe(Effect.flatMap((key) => run(isWindows ? key.toLowerCase() : key))),
+    ),
+  );
+
+const makeKeyedLease = () => {
+  const leases = new Map<string, { semaphore: Semaphore.Semaphore; users: number }>();
+  return <A, E, R>(
+    cwd: string,
+    permits: number,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    Effect.suspend(() => {
+      const lease = leases.get(cwd) ?? { semaphore: Semaphore.makeUnsafe(EXCLUSIVE), users: 0 };
+      leases.set(cwd, lease);
+      lease.users++;
+      return lease.semaphore
+        .withPermits(permits)(effect)
+        .pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              lease.users--;
+              if (lease.users === 0) leases.delete(cwd);
+            }),
+          ),
+        );
+    });
+};
+
+const workspaceLease = makeKeyedLease();
+const checkoutLease = makeKeyedLease();
+
+/** Exclusive over the folder: for work that removes, recreates or rewrites it. */
 export const withWorkspaceLease = <A, E, R>(
   cwd: string,
   effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => withCanonicalKey(cwd, (key) => workspaceLease(key, EXCLUSIVE, effect));
+
+/** Waits out exclusive holders of the folder; shared holders never wait on each other. */
+const withSharedWorkspaceLease = <A, E, R>(
+  cwd: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => workspaceLease(cwd, 1, effect);
+
+/** Shared among concurrent turn startups; mutually exclusive with folder rewrites and ref switches. */
+export const withTurnStartLease = <A, E, R>(
+  cwd: string,
+  effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> =>
-  Effect.suspend(() => {
-    const lease = leases.get(cwd) ?? { semaphore: Semaphore.makeUnsafe(1), users: 0 };
-    leases.set(cwd, lease);
-    lease.users++;
-    return lease.semaphore.withPermit(effect).pipe(
-      Effect.ensuring(
-        Effect.sync(() => {
-          lease.users--;
-          if (lease.users === 0) leases.delete(cwd);
-        }),
-      ),
-    );
-  });
+  withCanonicalKey(cwd, (key) => withSharedWorkspaceLease(key, checkoutLease(key, 1, effect)));
+
+// Aliases can name the same canonical key, and projects can list checkouts in opposite orders.
+export const withTurnStartLeases = <A, E, R>(
+  roots: ReadonlyArray<string>,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => {
+  if (roots.length === 0) return effect;
+  if (roots.length === 1) return withTurnStartLease(roots[0]!, effect);
+  return Effect.forEach(roots, (root) => withCanonicalKey(root, Effect.succeed), {
+    concurrency: 8,
+  }).pipe(
+    Effect.flatMap((keys) =>
+      [...new Set(keys)]
+        .toSorted()
+        .reduceRight(
+          (next, key) => withSharedWorkspaceLease(key, checkoutLease(key, 1, next)),
+          effect,
+        ),
+    ),
+  );
+};
+
+// Serializes branch switches against turn startups and other checkout mutations on the same root.
+export const withGitCheckoutLease = <A, E, R>(
+  cwd: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  withCanonicalKey(cwd, (key) =>
+    withSharedWorkspaceLease(key, checkoutLease(key, EXCLUSIVE, effect)),
+  );
 
 // A restore rewrites files under its directory, so it must exclude provider
 // startup in any overlapping workspace: symlink aliases, parents, and children.

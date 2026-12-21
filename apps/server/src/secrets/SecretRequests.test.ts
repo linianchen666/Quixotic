@@ -81,10 +81,12 @@ const withService = <A, E>(
     readonly directory?: string;
     readonly runStatus?: string;
     readonly removeFails?: boolean;
+    readonly failedRemoves?: number;
+    readonly failWriteAt?: number;
     readonly closedFirst?: boolean;
     readonly failedRecords?: number;
     readonly resolver?: Layer.Layer<SecretResolver.SecretResolver>;
-    readonly afterCreate?: Effect.Effect<void>;
+    readonly afterWrite?: Effect.Effect<void>;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -92,7 +94,23 @@ const withService = <A, E>(
     const dispatched: Array<OrchestrationV2ServerCommand> = [];
     let secretStatus = "pending";
     let failedRecords = options.failedRecords ?? 0;
+    let failedRemoves = options.failedRemoves ?? 0;
+    let writeCalls = 0;
     const requestThreadId = options.threadId ?? threadId;
+    const writeValue = (name: string, value: Uint8Array) =>
+      Effect.suspend(() => {
+        writeCalls += 1;
+        if (options.failWriteAt !== undefined && writeCalls === options.failWriteAt) {
+          return Effect.fail(
+            new ServerSecretStore.SecretStorePersistError({
+              resource: name,
+              cause: new Error("write failed"),
+            }),
+          );
+        }
+        stored.set(name, value);
+        return options.afterWrite ?? Effect.void;
+      });
     const layerDependencies = Layer.mergeAll(
       NodeCrypto.layer,
       NodeServices.layer,
@@ -102,7 +120,7 @@ const withService = <A, E>(
         ServerSecretStore.ServerSecretStore.of({
           ...(options.directory === undefined ? {} : { directory: options.directory }),
           get: (name) => Effect.yieldNow.pipe(Effect.as(Option.fromNullishOr(stored.get(name)))),
-          set: (name, value) => Effect.sync(() => void stored.set(name, value)),
+          set: (name, value) => writeValue(name, value),
           create: (name, value) =>
             stored.has(name)
               ? Effect.fail(
@@ -117,9 +135,7 @@ const withService = <A, E>(
                     ),
                   } as never),
                 )
-              : Effect.sync(() => void stored.set(name, value)).pipe(
-                  Effect.andThen(options.afterCreate ?? Effect.void),
-                ),
+              : writeValue(name, value),
           getOrCreateRandom: (name, bytes) =>
             Effect.sync(() => {
               const existing = stored.get(name);
@@ -129,14 +145,19 @@ const withService = <A, E>(
               return value;
             }),
           remove: (name) =>
-            options.removeFails
-              ? Effect.fail(
+            Effect.suspend(() => {
+              if (options.removeFails || failedRemoves > 0) {
+                if (failedRemoves > 0) failedRemoves -= 1;
+                return Effect.fail(
                   new ServerSecretStore.SecretStorePersistError({
                     resource: name,
                     cause: new Error("read-only"),
                   }),
-                )
-              : Effect.sync(() => void stored.delete(name)),
+                );
+              }
+              stored.delete(name);
+              return Effect.void;
+            }),
         }),
       ),
       Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -339,6 +360,54 @@ it.effect("a save whose record failed can be saved again", () =>
         assert.equal(yield* service.consume({ ref, projectId }), "ghp_secret");
       }),
     { failedRecords: 1 },
+  ),
+);
+
+it.effect(
+  "retrying with a new value after a failed record and cleanup replaces the stale value",
+  () =>
+    withService(
+      ({ service }) =>
+        Effect.gen(function* () {
+          const failed = yield* service
+            .answer({ threadId, turnItemId, answer: { type: "save", secret: "stale_secret" } })
+            .pipe(Effect.flip);
+          assert.equal(failed.reason, "record_failed");
+          yield* service.answer({
+            threadId,
+            turnItemId,
+            answer: { type: "save", secret: "fresh_secret" },
+          });
+          const ref = Option.getOrThrow(yield* service.savedRef({ threadId, turnItemId }));
+          assert.equal(yield* service.consume({ ref, projectId }), "fresh_secret");
+        }),
+      { failedRecords: 1, failedRemoves: 1 },
+    ),
+);
+
+it.effect("declining after a failed save removes stale values and fails if cleanup fails", () =>
+  withService(
+    ({ service, stored, dispatched }) =>
+      Effect.gen(function* () {
+        const failedRecord = yield* service
+          .answer({ threadId, turnItemId, answer: { type: "save", secret: "stale_secret" } })
+          .pipe(Effect.flip);
+        assert.equal(failedRecord.reason, "record_failed");
+        assert.isTrue(valuesOf(stored).some((value) => value.includes("stale_secret")));
+
+        const failedDecline = yield* service
+          .answer({ threadId, turnItemId, answer: { type: "decline" } })
+          .pipe(Effect.flip);
+        assert.equal(failedDecline.reason, "store_failed");
+        assert.deepEqual(dispatched, []);
+
+        yield* service.answer({ threadId, turnItemId, answer: { type: "decline" } });
+        assert.deepEqual(valuesOf(stored), []);
+        assert.isTrue(Option.isNone(yield* service.savedRef({ threadId, turnItemId })));
+        assert.equal(dispatched.length, 1);
+        assert.include(dispatched[0] as object, { secretStatus: "declined" });
+      }),
+    { failedRecords: 1, failedRemoves: 2 },
   ),
 );
 
@@ -620,7 +689,7 @@ it.effect("a fields answer interrupted between two values keeps neither", () =>
           assert.deepEqual(valuesOf(stored), []);
         }),
       {
-        afterCreate: Deferred.succeed(firstStored, undefined).pipe(Effect.andThen(Effect.never)),
+        afterWrite: Deferred.succeed(firstStored, undefined).pipe(Effect.andThen(Effect.never)),
         fields: [
           { name: "email", label: "Email" },
           { name: "password", label: "Password" },
@@ -628,6 +697,54 @@ it.effect("a fields answer interrupted between two values keeps neither", () =>
       },
     );
   }),
+);
+
+it.effect("a fields retry replaces stale values and cleans up if a subsequent write fails", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "secret-files-test-" });
+    yield* withService(
+      ({ service, stored }) =>
+        Effect.gen(function* () {
+          const answer = (values: Record<string, string>) =>
+            service.answer({ threadId, turnItemId, answer: { type: "save", values } });
+
+          // Attempt 1 fails to record and cleanup fails, leaving stale entries for both fields.
+          const failedRecord = yield* answer({
+            email: "old@acme.dev",
+            password: "old-pw",
+          }).pipe(Effect.flip);
+          assert.equal(failedRecord.reason, "record_failed");
+          assert.equal(valuesOf(stored).length, 2);
+
+          // Attempt 2 fails on the second field write; cleanup clears both fields.
+          const failedWrite = yield* answer({
+            email: "mid@acme.dev",
+            password: "mid-pw",
+          }).pipe(Effect.flip);
+          assert.equal(failedWrite.reason, "store_failed");
+          assert.deepEqual(valuesOf(stored), []);
+
+          // Attempt 3 succeeds with fresh values.
+          yield* answer({ email: "new@acme.dev", password: "new-pw" });
+          const saved = yield* service.saveToFile({ threadId, turnItemId });
+          const files = "files" in saved ? saved.files : {};
+          assert.equal(yield* fs.readFileString(files.email ?? ""), "new@acme.dev");
+          assert.equal(yield* fs.readFileString(files.password ?? ""), "new-pw");
+        }),
+      {
+        delivery: "file",
+        directory,
+        failedRecords: 1,
+        failedRemoves: 2,
+        failWriteAt: 4,
+        fields: [
+          { name: "email", label: "Email" },
+          { name: "password", label: "Password" },
+        ],
+      },
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect("a failed file write keeps the value, so the request can retry", () =>

@@ -42,6 +42,7 @@ import {
   readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
+import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
 import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
@@ -181,6 +182,29 @@ export function makeAntigravityAcpAdapterFlavor(
       // Served reads are reported from the read handler, so they take turns with agent updates.
       const updates = yield* Semaphore.make(1);
       let projectUpdate: Parameters<typeof runtime.handleSessionUpdate>[0] | undefined;
+      const rejectOtherWorkspaceSession = Effect.fnUntraced(function* (
+        sessionId: string,
+        method: "session/load" | "session/resume",
+      ) {
+        if (
+          profileDirectory !== undefined &&
+          (yield* antigravitySessionBelongsToOtherWorkspace({
+            profileDirectory,
+            sessionId,
+            cwd: input.cwd,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, options.fileSystem),
+            Effect.provideService(Path.Path, options.path),
+          ))
+        ) {
+          // A failed resume makes the adapter start a fresh session with the thread's history.
+          return yield* new EffectAcpErrors.AcpRequestError({
+            code: -32602,
+            method,
+            errorMessage: "The Antigravity session belongs to another workspace.",
+          });
+        }
+      });
       return {
         ...runtime,
         handleReadTextFile: (handler) =>
@@ -245,17 +269,36 @@ export function makeAntigravityAcpAdapterFlavor(
             return update === undefined ? Effect.void : updates.withPermit(handler(update));
           });
         },
-        start: () =>
-          runtime.start().pipe(
-            Effect.tap(
-              (started) =>
-                options.onSessionStarted?.(started, input.cwd, {
-                  resumed:
-                    input.resumeSessionId !== undefined &&
-                    started.sessionId === input.resumeSessionId,
-                }) ?? Effect.void,
-            ),
+        start: Effect.fn("AntigravityAdapterV2.start")(
+          function* () {
+            if (input.resumeSessionId !== undefined) {
+              yield* rejectOtherWorkspaceSession(input.resumeSessionId, "session/resume");
+            }
+            return yield* runtime.start();
+          },
+          Effect.tap(
+            (started) =>
+              options.onSessionStarted?.(started, input.cwd, {
+                resumed:
+                  input.resumeSessionId !== undefined &&
+                  started.sessionId === input.resumeSessionId,
+              }) ?? Effect.void,
           ),
+        ),
+        loadSession: Effect.fn("AntigravityAdapterV2.loadSession")(function* (
+          sessionId: Parameters<typeof runtime.loadSession>[0],
+          activationOptions?: Parameters<typeof runtime.loadSession>[1],
+        ) {
+          yield* rejectOtherWorkspaceSession(sessionId, "session/load");
+          return yield* runtime.loadSession(sessionId, activationOptions);
+        }),
+        resumeSession: Effect.fn("AntigravityAdapterV2.resumeSession")(function* (
+          sessionId: Parameters<typeof runtime.resumeSession>[0],
+          activationOptions?: Parameters<typeof runtime.resumeSession>[1],
+        ) {
+          yield* rejectOtherWorkspaceSession(sessionId, "session/resume");
+          return yield* runtime.resumeSession(sessionId, activationOptions);
+        }),
       } satisfies typeof runtime;
     },
     Effect.provideService(SecureRandom.SecureRandom, options.random),

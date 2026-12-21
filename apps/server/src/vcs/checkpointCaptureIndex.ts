@@ -177,7 +177,7 @@ export const make = (
   /**
    * Moves the scope's index to `indexFile` and makes it hold exactly what a rebuilt index would
    * before `git add`: HEAD outside the staged pathspec, and inside it every previously captured
-   * path that `git add -A` would still stage, except a nested checkout HEAD does not track.
+   * path that a rebuilt capture would still stage, except a nested checkout HEAD does not track.
    * Returns the tree it held, or undefined to rebuild.
    */
   const claim = Effect.fn("GitVcsDriver.checkpoints.claimCaptureIndex")(
@@ -266,14 +266,14 @@ export const make = (
       }
 
       if (candidates.length > 0) {
-        // Paths HEAD lacks are untracked to a rebuilt index: add -A skips them once ignored,
-        // and stages a directory that became a repository as one gitlink.
+        // Paths HEAD lacks are left out of a rebuilt index when unstaged and now ignored, or
+        // inside a directory that became a repository.
         // ./ avoids leading : pathspec magic; check-ignore rejects --literal-pathspecs.
         const stdin = candidates.map((entry) => `./${entry.path}\0`).join("");
         const ignored = yield* execute({
           operation,
           cwd: input.topLevel,
-          args: ["check-ignore", "--no-index", "-z", "--stdin"],
+          args: ["check-ignore", "-z", "--stdin"],
           stdin,
           allowNonZeroExit: true,
           maxOutputBytes: Buffer.byteLength(stdin),

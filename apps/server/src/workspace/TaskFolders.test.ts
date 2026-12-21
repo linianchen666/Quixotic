@@ -3,11 +3,17 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
+  EventId,
   type ManagedPolicyDocument,
+  type ModelSelection,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
   type ProjectTrackedFolder,
+  ProviderInstanceId,
   TaskFolderError,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -20,9 +26,13 @@ import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 
 import * as ServerConfig from "../config.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "./TaskFolders.ts";
 import * as TaskFolderStore from "./TaskFolderStore.ts";
+import { withWorkspaceLease } from "./workspaceLease.ts";
 import {
   approveLayoutCommands,
   layerTaskFoldersWithGit,
@@ -33,8 +43,55 @@ import {
 
 const threadId = ThreadId.make("thread:task-folders");
 
-const layerFor = (state: TaskFoldersTestState, policy?: ManagedPolicyDocument) =>
-  layerTaskFoldersWithGit(state, policy).pipe(
+const testModelSelection = {
+  instanceId: ProviderInstanceId.make("codex"),
+  model: "gpt-5.4",
+} satisfies ModelSelection;
+
+const makeThread = (
+  id: ThreadId,
+  now: DateTime.Utc,
+  overrides: Partial<OrchestrationV2AppThread> = {},
+): OrchestrationV2AppThread => ({
+  createdBy: "user",
+  creationSource: "web",
+  id,
+  projectId,
+  title: `Title for ${id}`,
+  providerInstanceId: testModelSelection.instanceId,
+  modelSelection: testModelSelection,
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  branch: "feature",
+  worktreePath: null,
+  activeProviderThreadId: null,
+  lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: id },
+  forkedFrom: null,
+  createdAt: now,
+  updatedAt: now,
+  archivedAt: null,
+  settledOverride: null,
+  settledAt: null,
+  lastVisitedAt: null,
+  deletedAt: null,
+  ...overrides,
+});
+
+const threadCreatedEvent = (
+  id: string,
+  thread: OrchestrationV2AppThread,
+): OrchestrationV2DomainEvent => ({
+  id: EventId.make(`event:${id}:created`),
+  type: "thread.created",
+  threadId: thread.id,
+  occurredAt: thread.createdAt,
+  payload: thread,
+});
+
+const layerFor = (state: TaskFoldersTestState, policy?: ManagedPolicyDocument) => {
+  const layerProjections = ProjectionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory));
+  return layerTaskFoldersWithGit(state, policy, { projections: layerProjections }).pipe(
+    Layer.provideMerge(layerProjections),
     Layer.provideMerge(
       GitVcsDriver.layer.pipe(
         Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-task-folders-" })),
@@ -42,6 +99,7 @@ const layerFor = (state: TaskFoldersTestState, policy?: ManagedPolicyDocument) =
       ),
     ),
   );
+};
 
 const fixture = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
@@ -256,9 +314,29 @@ it.live("keeps a Git project and its sibling repository side by side", () =>
       assert.equal(yield* worktreeCount(ctx), 2);
       assert.equal(yield* worktreeCount(lib), 1);
 
-      // A file the thread left beside its checkouts keeps the folder, and the record of it.
+      // Removing the project checkout would also remove an archived thread's sibling checkout.
       const taskFolders = yield* TaskFolders.TaskFolders;
       const { root } = taskFolder;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const worktreePath = path.join(root, "app", "src");
+      yield* fileSystem.makeDirectory(worktreePath);
+      yield* projections.apply(
+        threadCreatedEvent("sibling", makeThread(threadId, now, { worktreePath, archivedAt: now })),
+      );
+      const removal = yield* taskFolders
+        .removeWorktree({
+          cwd: ctx,
+          path: taskFolder.projectPath,
+          force: true,
+          projectCommands: "permitted",
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(yield* fileSystem.exists(worktreePath));
+      assert.include((yield* Effect.flip(removal)).message, "still used by a thread");
+      assert.isTrue(yield* fileSystem.exists(taskFolder.projectPath));
+
+      // A file the thread left beside its checkouts keeps the folder, and the record of it.
       yield* fileSystem.writeFileString(path.join(root, "notes.md"), "mine\n");
       const first = yield* taskFolders.remove({
         root,
@@ -620,6 +698,201 @@ it.live("keeps a checkout that gained work while its folder's remove command wai
   ),
 );
 
+it.live("refuses a forced retry after another thread takes the worktree", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const cwd = yield* repository("shop");
+      state.workspaceRoot = cwd;
+      const worktreePath = path.join(tmp, "feature");
+      yield* run(cwd, "worktree", "add", "-q", "-b", "feature", worktreePath);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const remove = (force: boolean) =>
+        taskFolders.removeWorktree({
+          cwd,
+          path: worktreePath,
+          force,
+          projectCommands: "permitted",
+        });
+      const file = path.join(worktreePath, "README.md");
+      yield* fileSystem.writeFileString(file, "uncommitted");
+      assert.deepEqual(yield* taskFolders.worktreeThreadIds(worktreePath), []);
+      yield* remove(false).pipe(Effect.flip);
+
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      yield* projections.apply(
+        threadCreatedEvent("joined", makeThread(threadId, yield* DateTime.now, { worktreePath })),
+      );
+      yield* fileSystem.writeFileString(file, "new thread's work");
+      const retry = yield* remove(true).pipe(Effect.exit);
+      assert.equal(yield* fileSystem.readFileString(file), "new thread's work");
+      assert.include((yield* Effect.flip(retry)).message, "still used by a thread");
+    }),
+  ),
+);
+
+it.live("keeps a nested checkout until the thread using its task folder is deleted", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, repository } = yield* fixture;
+      const api = yield* repository("shop/api");
+      state.workspaceRoot = path.join(tmp, "shop");
+      state.trackedFolders = tracked(api);
+      const { taskFolder } = yield* create("feature");
+      const nested = taskFolder.repositories[0]!.worktreePath;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const remove = taskFolders.removeWorktree({
+        cwd: api,
+        path: nested,
+        force: true,
+        projectCommands: "permitted",
+      });
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const thread = makeThread(threadId, now, { worktreePath: taskFolder.root, archivedAt: now });
+      yield* projections.apply(threadCreatedEvent("parent", thread));
+      const file = path.join(nested, "draft.txt");
+      yield* fileSystem.writeFileString(file, "unsaved work");
+      const removal = yield* Effect.exit(remove);
+      assert.isTrue(yield* fileSystem.exists(file));
+      assert.include((yield* Effect.flip(removal)).message, "still used by a thread");
+
+      yield* projections.apply({
+        id: EventId.make("deleted"),
+        type: "thread.deleted",
+        threadId,
+        occurredAt: now,
+        payload: { ...thread, deletedAt: now },
+      });
+      yield* remove;
+      assert.isFalse(yield* fileSystem.exists(nested));
+      assert.isTrue(yield* fileSystem.exists(taskFolder.root));
+    }),
+  ),
+);
+
+it.live("keeps a worktree while another project's folder lies inside it", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const shop = path.join(tmp, "shop");
+      const api = yield* repository("shop/api");
+      state.workspaceRoot = shop;
+      state.trackedFolders = tracked(api);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const remove = (target: string) =>
+        taskFolders.removeWorktree({
+          cwd: api,
+          path: target,
+          force: true,
+          projectCommands: "permitted",
+        });
+
+      // A project added through a symbolic link into a plain worktree.
+      const plain = path.join(tmp, "plain");
+      yield* run(api, "worktree", "add", "-q", "-b", "plain", plain);
+      const link = path.join(tmp, "link");
+      yield* fileSystem.symlink(plain, link);
+      state.otherProjectRoots = [link];
+      assert.include((yield* remove(plain).pipe(Effect.flip)).message, "still used");
+      assert.isTrue(yield* fileSystem.exists(plain));
+
+      // Removing a task folder's project folder takes its repositories' worktrees with it.
+      const { taskFolder } = yield* create("feature", [{ path: api }]);
+      state.otherProjectRoots = [taskFolder.repositories[0]!.worktreePath];
+      assert.include(
+        (yield* remove(taskFolder.projectPath).pipe(Effect.flip)).message,
+        "still used",
+      );
+      assert.isTrue(yield* fileSystem.exists(taskFolder.root));
+
+      state.otherProjectRoots = [];
+      // A linked folder can also be tracked from a project rooted elsewhere.
+      state.trackedFolders = tracked(api, link);
+      assert.include((yield* remove(plain).pipe(Effect.flip)).message, "still used");
+      assert.isTrue(yield* fileSystem.exists(plain));
+      state.trackedFolders = tracked(api);
+      yield* remove(plain);
+      yield* remove(taskFolder.projectPath);
+      assert.isFalse(yield* fileSystem.exists(plain));
+      assert.isFalse(yield* fileSystem.exists(taskFolder.root));
+    }),
+  ),
+);
+
+it.live(
+  "keeps a worktree when a thread uses it through a symlink alias or occupancy reads fail",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, run, repository } = yield* fixture;
+        const cwd = yield* repository("shop");
+        state.workspaceRoot = cwd;
+        const worktreePath = path.join(tmp, "feature");
+        const alias = path.join(tmp, "feature-alias");
+        yield* run(cwd, "worktree", "add", "-q", "-b", "feature", worktreePath);
+        yield* fileSystem.symlink(worktreePath, alias);
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const thread = makeThread(threadId, now, {
+          worktreePath: path.join(alias, "sub"),
+          archivedAt: now,
+        });
+        yield* projections.apply(threadCreatedEvent("alias", thread));
+
+        const aliasBlocked = yield* taskFolders
+          .removeWorktree({ cwd, path: worktreePath, force: true, projectCommands: "permitted" })
+          .pipe(Effect.flip);
+        assert.include(aliasBlocked.message, "still used by a thread");
+        assert.isTrue(yield* fileSystem.exists(worktreePath));
+
+        yield* projections.apply({
+          id: EventId.make("alias-deleted"),
+          type: "thread.deleted",
+          threadId,
+          occurredAt: now,
+          payload: { ...thread, deletedAt: now },
+        });
+
+        // Fail closed if registered projects cannot be read.
+        state.onListProjectShells = Effect.fail(
+          new ProjectStore.ProjectStoreV2Error({
+            operation: "listShells",
+            cause: new Error("projects db unavailable"),
+          }),
+        );
+        const projectReadFailed = yield* taskFolders
+          .removeWorktree({ cwd, path: worktreePath, force: true, projectCommands: "permitted" })
+          .pipe(Effect.flip);
+        assert.include(projectReadFailed.message, "Could not check which projects use");
+        assert.isTrue(yield* fileSystem.exists(worktreePath));
+        delete state.onListProjectShells;
+
+        // Fail closed if thread worktree bindings cannot be read.
+        state.onGetThreadWorktreePaths = Effect.fail(
+          new ProjectionStore.ProjectionStoreSetupError({
+            cause: new Error("projections db unavailable"),
+          }),
+        );
+        const threadReadFailed = yield* taskFolders
+          .removeWorktree({ cwd, path: worktreePath, force: true, projectCommands: "permitted" })
+          .pipe(Effect.flip);
+        assert.include(threadReadFailed.message, "Could not list the threads' worktrees");
+        assert.isTrue(yield* fileSystem.exists(worktreePath));
+        delete state.onGetThreadWorktreePaths;
+
+        yield* taskFolders.removeWorktree({
+          cwd,
+          path: worktreePath,
+          force: true,
+          projectCommands: "permitted",
+        });
+        assert.isFalse(yield* fileSystem.exists(worktreePath));
+      }),
+    ),
+);
+
 it.live("leaves a project's layout commands out for a request that may not run them", () =>
   withState((state) =>
     Effect.gen(function* () {
@@ -665,13 +938,12 @@ it.live("leaves a project's layout commands out for a request that may not run t
           run(checkout.repositoryPath, "worktree", "add", "-q", checkout.worktreePath, "feature"),
       });
       assert.equal(yield* worktreeCount(api), 2);
-      assert.isTrue(
-        yield* taskFolders.removeIfTaskFolder({
-          path: taskFolder.root,
-          force: true,
-          projectCommands: "request-not-permitted",
-        }),
-      );
+      yield* taskFolders.removeWorktree({
+        cwd: api,
+        path: taskFolder.root,
+        force: true,
+        projectCommands: "request-not-permitted",
+      });
       assert.equal(yield* fileSystem.readFileString(ran), "create\n");
       assert.isFalse(yield* fileSystem.exists(taskFolder.root));
     }),
@@ -734,6 +1006,107 @@ it.live(
         assert.equal(yield* worktreeCount(web), 1);
         assert.deepEqual((yield* run(web, "branch", "--format=%(refname:short)")).split("\n"), [
           "feature",
+          "main",
+        ]);
+      }),
+    ),
+);
+
+it.live(
+  "keeps pre-existing branches on retry cleanup after a failed layout command without changing ordinary deletion",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, run, repository, worktreeCount } = yield* fixture;
+        const shop = path.join(tmp, "shop");
+        const api = yield* repository("shop/api");
+        // Not chosen in the plan so the requested branch stays `feature`.
+        const web = yield* repository("shop/web");
+        yield* run(web, "branch", "feature");
+        state.workspaceRoot = shop;
+        const taskFolders = yield* TaskFolders.TaskFolders;
+
+        yield* fileSystem.writeFileString(
+          path.join(shop, "t3.json"),
+          JSON.stringify({
+            worktreeLayout: {
+              create:
+                'mkdir -p "$T3_WORKTREE_PROJECT_PATH" && git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api" && git -C "$T3_PROJECT_ROOT/web" worktree add -q "$T3_WORKTREE_PROJECT_PATH/web" "$T3_WORKTREE_BRANCH" && git -C "$T3_PROJECT_ROOT/api" worktree lock "$T3_WORKTREE_PROJECT_PATH/api" && git -C "$T3_PROJECT_ROOT/web" worktree lock "$T3_WORKTREE_PROJECT_PATH/web" && exit 1',
+            },
+          }),
+        );
+        yield* approveLayoutCommands;
+        const plan = yield* taskFolders.plan({ projectId, repositories: [{ path: api }] });
+        let claimedRoot: string | null = null;
+        yield* taskFolders
+          .create({
+            plan: plan!,
+            branch: "feature",
+            projectStart: { refName: "main", baseRefName: "main" },
+            startFromOrigin: false,
+            projectCommands: "permitted",
+            onClaimed: (folder) =>
+              Effect.sync(() => {
+                claimedRoot = folder.root;
+              }),
+          })
+          .pipe(Effect.flip);
+        assert.isNotNull(claimedRoot);
+        const keptFolder = yield* taskFolders.find(claimedRoot!);
+        assert.isNotNull(keptFolder);
+
+        for (const repo of keptFolder!.repositories) {
+          yield* run(repo.repositoryPath, "worktree", "unlock", repo.worktreePath);
+        }
+        const retryRemoval = yield* taskFolders.remove({
+          root: claimedRoot!,
+          force: true,
+          forget: true,
+          deleteBranch: "feature",
+          projectCommands: "permitted",
+        });
+        assert.isEmpty(retryRemoval.kept);
+        assert.isNull(yield* taskFolders.find(claimedRoot!));
+        assert.equal(yield* worktreeCount(api), 1);
+        assert.equal(yield* worktreeCount(web), 1);
+        assert.deepEqual((yield* run(api, "branch", "--format=%(refname:short)")).split("\n"), [
+          "main",
+        ]);
+        assert.deepEqual((yield* run(web, "branch", "--format=%(refname:short)")).split("\n"), [
+          "feature",
+          "main",
+        ]);
+
+        // Ordinary deletion of a succeeded layout folder keeps its existing deleteBranch semantics.
+        yield* fileSystem.writeFileString(
+          path.join(shop, "t3.json"),
+          JSON.stringify({
+            worktreeLayout: {
+              create:
+                'mkdir -p "$T3_WORKTREE_PROJECT_PATH" && git -C "$T3_PROJECT_ROOT/api" worktree add -q -b "$T3_WORKTREE_BRANCH" "$T3_WORKTREE_PROJECT_PATH/api" && git -C "$T3_PROJECT_ROOT/web" worktree add -q "$T3_WORKTREE_PROJECT_PATH/web" "$T3_WORKTREE_BRANCH"',
+            },
+          }),
+        );
+        yield* approveLayoutCommands;
+        const created = yield* taskFolders.create({
+          plan: plan!,
+          branch: "feature",
+          projectStart: { refName: "main", baseRefName: "main" },
+          startFromOrigin: false,
+          projectCommands: "permitted",
+        });
+        const ordinaryRemoval = yield* taskFolders.remove({
+          root: created.taskFolder.root,
+          force: true,
+          forget: true,
+          deleteBranch: "feature",
+          projectCommands: "permitted",
+        });
+        assert.isEmpty(ordinaryRemoval.kept);
+        assert.deepEqual((yield* run(api, "branch", "--format=%(refname:short)")).split("\n"), [
+          "main",
+        ]);
+        assert.deepEqual((yield* run(web, "branch", "--format=%(refname:short)")).split("\n"), [
           "main",
         ]);
       }),
@@ -1281,13 +1654,12 @@ it.live("removes and restores a thread folder without layout commands nobody app
       assert.equal(yield* run(kept!.worktree.path, "symbolic-ref", "--short", "HEAD"), "kept");
 
       // The folder goes, its checkouts with it, and the project's teardown stays unrun.
-      assert.isTrue(
-        yield* taskFolders.removeIfTaskFolder({
-          path: gone!.worktree.path,
-          force: true,
-          projectCommands: "permitted",
-        }),
-      );
+      yield* taskFolders.removeWorktree({
+        cwd: project,
+        path: gone!.worktree.path,
+        force: true,
+        projectCommands: "permitted",
+      });
       assert.isFalse(yield* ran("remove-1"));
       assert.isFalse(yield* ran("remove-2"));
       assert.isFalse(yield* fileSystem.exists(gone!.worktree.path));
@@ -1392,6 +1764,349 @@ const afterWaitingItsTurn = <A, E, R, E1, E2, R2>(
     assert.isNotNull(yield* Fiber.join(holding));
     return yield* Fiber.await(waiting);
   });
+
+it.live("keeps a task folder when a thread attaches while manual teardown waits", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, project, ran, writeLayout, createFor } = yield* layoutProject;
+      yield* writeLayout("create", "remove");
+      state.workspaceRoot = project;
+      yield* approveLayoutCommands;
+      const worktreePath = (yield* createFor("pending"))!.worktree.path;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const checked = yield* Deferred.make<void>();
+      state.onWorktreePathsRead = Deferred.succeed(checked, undefined).pipe(Effect.asVoid);
+      const removal = yield* afterWaitingItsTurn(
+        state,
+        createFor("holding"),
+        taskFolders.removeWorktree({
+          cwd: project,
+          path: worktreePath,
+          force: true,
+          projectCommands: "permitted",
+        }),
+        Effect.gen(function* () {
+          yield* Deferred.await(checked);
+          yield* projections.apply(
+            threadCreatedEvent(
+              "attached",
+              makeThread(threadId, yield* DateTime.now, { worktreePath }),
+            ),
+          );
+        }),
+      );
+      assert.isFalse(yield* ran("remove"));
+      assert.isTrue(yield* fileSystem.exists(worktreePath));
+      assert.include((yield* Effect.flip(removal)).message, "still used by a thread");
+    }),
+  ),
+);
+
+it.live("keeps a task folder when a thread attaches while manual teardown runs", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, project, ran, writeLayout, createFor } = yield* layoutProject;
+      yield* writeLayout("create", "remove");
+      state.workspaceRoot = project;
+      yield* approveLayoutCommands;
+      const worktreePath = (yield* createFor("tearing-down"))!.worktree.path;
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      state.onLayoutCommand = projections
+        .apply(threadCreatedEvent("during-teardown", makeThread(threadId, now, { worktreePath })))
+        .pipe(Effect.orDie);
+
+      const removal = yield* taskFolders
+        .removeWorktree({
+          cwd: project,
+          path: worktreePath,
+          force: true,
+          projectCommands: "permitted",
+        })
+        .pipe(Effect.exit);
+
+      assert.isTrue(yield* ran("remove"));
+      assert.isTrue(yield* fileSystem.exists(worktreePath));
+      assert.include((yield* Effect.flip(removal)).message, "still used by a thread");
+    }),
+  ),
+);
+
+it.live("rechecks occupancy under the workspace lease before removing a plain worktree", () =>
+  withState((state) =>
+    Effect.gen(function* () {
+      const { fileSystem, path, tmp, run, repository } = yield* fixture;
+      const cwd = yield* repository("shop");
+      state.workspaceRoot = cwd;
+      const worktreePath = path.join(tmp, "feature");
+      yield* run(cwd, "worktree", "add", "-q", "-b", "feature", worktreePath);
+      const taskFolders = yield* TaskFolders.TaskFolders;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+
+      const leaseHeld = yield* Deferred.make<void>();
+      const releaseLease = yield* Deferred.make<void>();
+      const lookedUp = yield* Deferred.make<void>();
+      let released = false;
+      let readObservedBeforeRelease = false;
+      state.onWorktreeLookup = Deferred.succeed(lookedUp, undefined).pipe(Effect.asVoid);
+      state.onWorktreePathsRead = Effect.sync(() => {
+        if (!released) readObservedBeforeRelease = true;
+      });
+
+      const holder = yield* withWorkspaceLease(
+        worktreePath,
+        Deferred.succeed(leaseHeld, undefined).pipe(Effect.andThen(Deferred.await(releaseLease))),
+      ).pipe(Effect.forkScoped);
+      yield* Deferred.await(leaseHeld);
+
+      const removal = yield* taskFolders
+        .removeWorktree({
+          cwd,
+          path: worktreePath,
+          force: true,
+          projectCommands: "permitted",
+        })
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(lookedUp);
+      assert.isFalse(readObservedBeforeRelease);
+
+      yield* projections.apply(
+        threadCreatedEvent(
+          "under-lease",
+          makeThread(threadId, yield* DateTime.now, { worktreePath }),
+        ),
+      );
+      released = true;
+      yield* Deferred.succeed(releaseLease, undefined);
+      yield* Fiber.join(holder);
+
+      const exit = yield* Fiber.await(removal);
+      assert.isFalse(readObservedBeforeRelease);
+      assert.isTrue(yield* fileSystem.exists(worktreePath));
+      assert.include((yield* Effect.flip(exit)).message, "still used by a thread");
+    }),
+  ),
+);
+
+it.live(
+  "refuses addRepository when the thread is deleted or moved while waiting for the workspace lease",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { path, tmp, repository, worktreeCount } = yield* fixture;
+        const shop = path.join(tmp, "shop");
+        const api = yield* repository("shop/api");
+        const web = yield* repository("shop/web");
+        state.workspaceRoot = shop;
+        state.trackedFolders = tracked(api, web);
+        const { taskFolder } = yield* create("feature", [{ path: api }]);
+        const { taskFolder: otherFolder } = yield* create("other", [{ path: api }]);
+        const taskFolders = yield* TaskFolders.TaskFolders;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const movedThreadId = ThreadId.make("thread:moved");
+
+        // Case 1: thread is deleted while addRepository waits for the workspace lease.
+        const deletedThread = makeThread(threadId, now, {
+          worktreePath: taskFolder.projectPath,
+          branch: "feature",
+        });
+        yield* projections.apply(threadCreatedEvent("add-delete", deletedThread));
+        const leaseHeld1 = yield* Deferred.make<void>();
+        const releaseLease1 = yield* Deferred.make<void>();
+        const firstRead1 = yield* Deferred.make<void>();
+        state.onThreadShellRead = Deferred.succeed(firstRead1, undefined).pipe(Effect.asVoid);
+
+        const holder1 = yield* withWorkspaceLease(
+          path.resolve(taskFolder.projectPath),
+          Deferred.succeed(leaseHeld1, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseLease1)),
+          ),
+        ).pipe(Effect.forkScoped);
+        yield* Deferred.await(leaseHeld1);
+
+        const addingDeleted = yield* taskFolders
+          .addRepository({ threadId, repositoryPath: web })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(firstRead1);
+        yield* projections.apply({
+          id: EventId.make("add-delete-deleted"),
+          type: "thread.deleted",
+          threadId,
+          occurredAt: now,
+          payload: { ...deletedThread, deletedAt: now },
+        });
+        yield* Deferred.succeed(releaseLease1, undefined);
+        yield* Fiber.join(holder1);
+
+        const deletedFailure = yield* Effect.flip(yield* Fiber.await(addingDeleted));
+        assert.include(deletedFailure.detail, "This thread does not work in a worktree.");
+        assert.equal(yield* worktreeCount(web), 1);
+
+        // Case 2: thread moves to another task folder while addRepository waits for the lease.
+        const movedThread = makeThread(movedThreadId, now, {
+          worktreePath: taskFolder.projectPath,
+          branch: "feature",
+        });
+        yield* projections.apply(threadCreatedEvent("add-move", movedThread));
+        const leaseHeld2 = yield* Deferred.make<void>();
+        const releaseLease2 = yield* Deferred.make<void>();
+        const firstRead2 = yield* Deferred.make<void>();
+        state.onThreadShellRead = Deferred.succeed(firstRead2, undefined).pipe(Effect.asVoid);
+
+        const holder2 = yield* withWorkspaceLease(
+          path.resolve(taskFolder.projectPath),
+          Deferred.succeed(leaseHeld2, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseLease2)),
+          ),
+        ).pipe(Effect.forkScoped);
+        yield* Deferred.await(leaseHeld2);
+
+        const addingMoved = yield* taskFolders
+          .addRepository({ threadId: movedThreadId, repositoryPath: web })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(firstRead2);
+        yield* projections.apply({
+          id: EventId.make("add-move-updated"),
+          type: "thread.metadata-updated",
+          threadId: movedThreadId,
+          occurredAt: now,
+          payload: {
+            ...movedThread,
+            worktreePath: otherFolder.projectPath,
+            branch: "other",
+          },
+        });
+        yield* Deferred.succeed(releaseLease2, undefined);
+        yield* Fiber.join(holder2);
+
+        const movedFailure = yield* Effect.flip(yield* Fiber.await(addingMoved));
+        assert.include(movedFailure.detail, "This thread does not work in a worktree.");
+        assert.equal(yield* worktreeCount(web), 1);
+      }),
+    ),
+);
+
+it.live(
+  "rereads a task folder under the workspace lease in renameBranch after a concurrent addRepository",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { path, tmp, run, repository } = yield* fixture;
+        const shop = path.join(tmp, "shop");
+        const api = yield* repository("shop/api");
+        const web = yield* repository("shop/web");
+        state.workspaceRoot = shop;
+        state.trackedFolders = tracked(api, web);
+        const { taskFolder } = yield* create("feature", [{ path: api }]);
+        state.thread = { worktreePath: taskFolder.projectPath, branch: "feature" };
+        const taskFolders = yield* TaskFolders.TaskFolders;
+
+        const addInsideLease = yield* Deferred.make<void>();
+        const resumeAdd = yield* Deferred.make<void>();
+        const renameLookedUp = yield* Deferred.make<void>();
+        let branchListingPaused = false;
+        state.onBranchListing = Effect.suspend(() => {
+          if (branchListingPaused) return Effect.void;
+          branchListingPaused = true;
+          return Deferred.succeed(addInsideLease, undefined).pipe(
+            Effect.andThen(Deferred.await(resumeAdd)),
+          );
+        });
+
+        const adding = yield* taskFolders
+          .addRepository({ threadId, repositoryPath: web })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(addInsideLease);
+
+        // renameBranch reads the pre-add task folder before blocking on the same workspace lease.
+        state.onWorktreeLookup = Deferred.succeed(renameLookedUp, undefined).pipe(Effect.asVoid);
+        const renaming = yield* taskFolders
+          .renameBranch({
+            root: taskFolder.root,
+            oldBranch: "feature",
+            newBranch: "renamed",
+          })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(renameLookedUp);
+
+        delete state.onWorktreeLookup;
+        yield* Deferred.succeed(resumeAdd, undefined);
+        yield* Fiber.join(adding);
+        const renamed = yield* Fiber.join(renaming);
+
+        assert.equal(renamed.branch, "renamed");
+        assert.equal(
+          yield* run(path.join(taskFolder.root, "api"), "symbolic-ref", "--short", "HEAD"),
+          "renamed",
+        );
+        assert.equal(
+          yield* run(path.join(taskFolder.root, "web"), "symbolic-ref", "--short", "HEAD"),
+          "renamed",
+        );
+      }),
+    ),
+);
+
+it.live(
+  "serializes concurrent removeWorktree calls on the same task folder under the workspace lease",
+  () =>
+    withState((state) =>
+      Effect.gen(function* () {
+        const { fileSystem, path, tmp, repository, worktreeCount } = yield* fixture;
+        const shop = path.join(tmp, "shop");
+        const api = yield* repository("shop/api");
+        state.workspaceRoot = shop;
+        state.trackedFolders = tracked(api);
+        const { taskFolder } = yield* create("feature", [{ path: api }]);
+        const taskFolders = yield* TaskFolders.TaskFolders;
+
+        const firstInsideLease = yield* Deferred.make<void>();
+        const resumeFirst = yield* Deferred.make<void>();
+        const secondLookedUp = yield* Deferred.make<void>();
+        let paused = false;
+        state.onWorktreePathsRead = Effect.suspend(() => {
+          if (paused) return Effect.void;
+          paused = true;
+          return Deferred.succeed(firstInsideLease, undefined).pipe(
+            Effect.andThen(Deferred.await(resumeFirst)),
+          );
+        });
+
+        const first = yield* taskFolders
+          .removeWorktree({
+            cwd: api,
+            path: taskFolder.projectPath,
+            force: true,
+            projectCommands: "permitted",
+          })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(firstInsideLease);
+
+        state.onWorktreeLookup = Deferred.succeed(secondLookedUp, undefined).pipe(Effect.asVoid);
+        const second = yield* taskFolders
+          .removeWorktree({
+            cwd: api,
+            path: taskFolder.projectPath,
+            force: true,
+            projectCommands: "permitted",
+          })
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(secondLookedUp);
+
+        delete state.onWorktreeLookup;
+        yield* Deferred.succeed(resumeFirst, undefined);
+        yield* Fiber.join(first);
+        yield* Fiber.join(second);
+
+        assert.isFalse(yield* fileSystem.exists(taskFolder.root));
+        assert.isNull(yield* taskFolders.find(taskFolder.root));
+        assert.equal(yield* worktreeCount(api), 1);
+      }),
+    ),
+);
 
 it.live(
   "leaves a layout command unrun when its approval is withdrawn while it waits its turn",
