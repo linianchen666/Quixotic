@@ -255,6 +255,8 @@ function omitIdleSubagentShellsWith(
   return threads.filter(
     (thread) =>
       thread.lineage.relationshipToParent !== "subagent" ||
+      // The needs-input inbox must also find failures that predate its subscription.
+      (thread.status === "failed" && thread.settledOverride !== "settled") ||
       isLiveSubagentShell(thread) ||
       facts.subagentParentIds.has(thread.id) ||
       facts.remoteTaskParentIds.has(thread.id),

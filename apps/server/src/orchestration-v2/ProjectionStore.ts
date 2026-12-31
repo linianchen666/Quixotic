@@ -9770,6 +9770,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               SELECT request.thread_id FROM orchestration_v2_projection_runtime_requests request
               WHERE request.status = 'pending'
             )
+            -- Failed children can still need attention. Probe the thread/status index only
+            -- for unsettled children and let the shell trim check the latest run.
+            OR CASE WHEN ${indexedField("$.lineage.relationshipToParent")} = 'subagent'
+                     AND ${indexedField("$.settledOverride")} IS NOT 'settled'
+              THEN EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_runs failed
+                WHERE failed.thread_id = t.thread_id AND failed.status = 'failed'
+              )
+              ELSE 0 END
             -- Same predicates as the shell's pending item and link reads, for their partial indexes.
             OR t.thread_id IN (
               SELECT item.thread_id

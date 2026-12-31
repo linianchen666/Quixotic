@@ -198,6 +198,18 @@ describe("omitIdleSubagentShells", () => {
     ]);
   });
 
+  it("keeps unhandled failed children available to the inbox after a reconnect", () => {
+    const rows = [
+      row("root", null),
+      row("unhandled", "root", { status: "failed", settledOverride: null }),
+      row("handled", "root", { status: "failed", settledOverride: "settled" }),
+    ];
+    expect(activeShellRowsForSubscriber(rows, true).threads.map((thread) => thread.id)).toEqual([
+      "root",
+      "unhandled",
+    ]);
+  });
+
   it("still filters the transcript events of omitted children for a subscriber that opts in", () => {
     const threads = [row("root", null), row("idle", "root")];
     const omitted = activeShellRowsForSubscriber(threads, true);
