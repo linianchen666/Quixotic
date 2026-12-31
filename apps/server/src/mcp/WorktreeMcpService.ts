@@ -232,6 +232,19 @@ const make = Effect.gen(function* () {
       );
     }
 
+    // Task folders can flatten temporary names or let the project's layout choose the checkout.
+    if (taskPlan === null) {
+      const conflict = localBranchNames.find(
+        (name) => name.startsWith(`${input.branch}/`) || input.branch.startsWith(`${name}/`),
+      );
+      if (conflict !== undefined) {
+        return yield* failure(
+          "invalid_request",
+          `Branch '${input.branch}' conflicts with existing branch '${conflict}'. Choose a different branch name.`,
+        );
+      }
+    }
+
     let baseRef = input.baseRef;
     if (baseRef === undefined && !projectIsRepository) {
       // Each repository starts from its own default branch.

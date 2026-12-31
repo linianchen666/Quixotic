@@ -352,6 +352,9 @@ export const layerExecutor: Layer.Layer<
                           threadId: effect.threadId,
                           providerThreadId: request.providerThreadId,
                           providerTurnId: request.providerTurnId,
+                          ...(request.keepDelegatedTasks === undefined
+                            ? {}
+                            : { keepDelegatedTasks: request.keepDelegatedTasks }),
                         }),
                 ),
                 Effect.mapError(

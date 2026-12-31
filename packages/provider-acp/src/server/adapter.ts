@@ -2677,6 +2677,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           EffectAcpSchema.SessionUpdate,
           { sessionUpdate: "state_update" }
         > | null = null;
+        let settledAgentWork: Extract<
+          EffectAcpSchema.SessionUpdate,
+          { sessionUpdate: "state_update" }
+        > | null = null;
         // The root's last reportForegroundWork state; undefined until the agent reports one.
         let rootForegroundWork: "running" | "idle" | undefined;
         const agentRequests = new Set<object>();
@@ -3096,6 +3100,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const continuationClosed = yield* Ref.make(false);
         // Quarantine stopped-run events so they cannot wake or attach to later runs.
         const stoppedRunQuarantine = yield* Ref.make(false);
+        // Tools of a turn a steering restart ended; their late or repeated end is not new work to wake for.
+        const interruptedToolCallIds = yield* Ref.make<{
+          readonly sessionId: string;
+          readonly ids: ReadonlySet<string>;
+        } | null>(null);
         // Native subagents can outlive interrupts; carry lineage forward to finish their original turn items.
         const carryoverSubagents = yield* Ref.make<AcpCarryoverSubagents | null>(null);
         const handledBackgroundTaskIdsInActiveTurn = yield* Ref.make<ReadonlySet<string>>(
@@ -3362,6 +3371,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               agentRequests.clear();
               yield* Ref.set(wakeBuffer, []);
               yield* Ref.set(continuationRequested, false);
+              yield* Ref.set(interruptedToolCallIds, null);
               yield* cancelPendingRuntimeRequests();
               const context = yield* Ref.get(activeTurn);
               if (context !== null) {
@@ -5195,6 +5205,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               child.prompt = event.prompt;
             }
             if (context !== null) yield* syncNativeChildren(context);
+            else if (
+              root !== null &&
+              child.parentSessionId === root &&
+              child.subagent === undefined &&
+              child.delegationId !== null
+            )
+              // Only an open turn can make the card of a child announced while the parent is idle.
+              yield* offerContinuationRun(root);
             const owner = nativeChildOwner(event.childSessionId);
             if (owner?.subagent !== undefined && owner.owner !== undefined) {
               const sessionId = owner.subagent.childSessionId;
@@ -6355,6 +6373,34 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           return true;
         });
 
+        const suppressInterruptedToolWake = Effect.fnUntraced(function* (
+          notification: EffectAcpSchema.SessionNotification,
+        ) {
+          const update = notification.update;
+          if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+            return false;
+          }
+          const tracked = yield* Ref.get(interruptedToolCallIds);
+          if (
+            tracked === null ||
+            tracked.sessionId !== notification.sessionId ||
+            !tracked.ids.has(update.toolCallId)
+          ) {
+            return false;
+          }
+          // An unfinished tool_call reuses the id for a new tool, whose completion may wake.
+          if (
+            update.sessionUpdate === "tool_call" &&
+            !acpPostSettleContinuationOfferEvidence(notification, flavor)
+          ) {
+            const ids = new Set(tracked.ids);
+            ids.delete(update.toolCallId);
+            yield* Ref.set(interruptedToolCallIds, { ...tracked, ids });
+            return false;
+          }
+          return true;
+        });
+
         const bufferPostSettleWake = Effect.fnUntraced(function* (
           notification: EffectAcpSchema.SessionNotification,
         ) {
@@ -6859,6 +6905,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           if (context === null) {
             if (yield* Ref.get(stoppedRunQuarantine)) {
+              return;
+            }
+            if (yield* suppressInterruptedToolWake(notification)) {
               return;
             }
             const bufferOutcome = yield* bufferPostSettleWake(notification);
@@ -8956,6 +9005,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               Effect.gen(function* () {
                 yield* Ref.update(continuationGeneration, (value) => value + 1);
                 yield* Ref.set(stoppedRunQuarantine, false);
+                yield* Ref.set(interruptedToolCallIds, null);
                 yield* Ref.set(wakeBuffer, []);
                 yield* Ref.set(wakeReports, noWakeReports);
                 yield* Ref.set(continuationRequested, false);
@@ -9541,6 +9591,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               yield* Ref.set(wakeBuffer, []);
               yield* Ref.set(wakeReports, noWakeReports);
               yield* Ref.set(continuationRequested, false);
+              yield* Ref.set(interruptedToolCallIds, null);
               yield* Ref.set(runningBackgroundTaskIds, new Set());
               yield* Ref.set(detachedBackgroundCommands, new Map());
               yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
@@ -9602,6 +9653,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const threadDisposition = options?.threadDisposition ?? "reusable";
           context.finalizedStatus = settledStatus;
           context.finalized = true;
+          settledAgentWork = agentWork;
           const watchdog = context.inactivityWatchdog;
           context.inactivityWatchdog = undefined;
           if (watchdog !== undefined) {
@@ -9628,6 +9680,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* terminalizeOpenRunOwnedItems(context, {
               terminalizeSubagents: directStopQuarantine,
             });
+            if (
+              context.interrupted &&
+              !directStopQuarantine &&
+              postSettleContinuationEnabled &&
+              !followsAgentWorkState
+            ) {
+              // Ended tools count too: an agent can report the same end before and after the prompt returns.
+              const ids = new Set<string>();
+              for (const tool of context.tools.values()) {
+                if (extractSubagentUpdate(tool) === undefined) ids.add(tool.toolCallId);
+              }
+              yield* Ref.set(interruptedToolCallIds, { sessionId: context.nativeThreadId, ids });
+            }
           }
           yield* mcpSessions.clearToolResults(context.input.threadId);
           yield* closeTextStreams(context);
@@ -10705,6 +10770,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }
             yield* Ref.set(activeTurn, context);
             yield* Ref.set(stoppedRunQuarantine, false);
+            yield* Ref.set(interruptedToolCallIds, null);
             const runningTurn = providerTurnPayload(context, "running", null);
             yield* emitProviderEvent({
               type: "provider_turn.updated",
@@ -10778,7 +10844,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     yield* Effect.forEach(yield* takeWakeBuffer, handleSessionUpdate, {
                       discard: true,
                     });
-                    agentWork = liveWork;
+                    // An idle state an earlier turn already settled on is not this run's outcome.
+                    agentWork =
+                      liveWork?.state === "idle" && liveWork === settledAgentWork
+                        ? { ...liveWork, stopReason: "end_turn" }
+                        : liveWork;
                     context.workAccepted = true;
                     yield* settleIdleWork(context);
                   }),

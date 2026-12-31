@@ -897,5 +897,18 @@ describe("provider-thread.updated", () => {
     expect(foreign?.providerThreads.map((thread) => thread.id)).toEqual([
       ProviderThreadId.make("provider-thread-foreign"),
     ]);
+
+    const current = apply(providerThread("provider-thread-current"));
+    const afterCleanup = applyOrchestrationV2ProjectionEvent(current, {
+      id: "event-cleanup-old-provider",
+      type: "provider-thread.updated",
+      threadId,
+      cleanup: true,
+      occurredAt: now,
+      payload: providerThread("provider-thread-stale", { status: "idle" }),
+    } as OrchestrationV2DomainEvent);
+    expect(afterCleanup?.thread.activeProviderThreadId).toBe(
+      ProviderThreadId.make("provider-thread-current"),
+    );
   });
 });

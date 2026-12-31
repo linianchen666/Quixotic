@@ -3,8 +3,10 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  NodeId,
   type OrchestrationV2Command,
   type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
   type OrchestrationV2ProviderThread,
   ProviderThreadId,
   ProviderDriverKind,
@@ -1306,4 +1308,263 @@ it.effect(
         expect(yield* Queue.size(started)).toBe(0);
       }).pipe(Effect.provide(layerTest));
     }),
+);
+
+it.effect(
+  "waitForThread names the reporting run when a delegated completion wake says nothing",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:thread-management:silent-wake");
+      const threadId = ThreadId.make("thread:silent-completion-wake");
+      const parentId = RunId.make("parent");
+      const wakeId = RunId.make("wake");
+      const at = (seconds: number) => DateTime.makeUnsafe(seconds * 1_000);
+      const runs = [
+        {
+          id: parentId,
+          ordinal: 1,
+          status: "completed",
+          userMessageId: MessageId.make("msg:parent"),
+          startedAt: at(1),
+          completedAt: at(2),
+        },
+        {
+          id: wakeId,
+          ordinal: 2,
+          status: "completed",
+          userMessageId: MessageId.make("msg:wake"),
+          startedAt: at(3),
+          completedAt: at(4),
+        },
+      ] as unknown as ReadonlyArray<OrchestrationV2Run>;
+      const allMessages = [
+        { id: MessageId.make("msg:parent"), role: "user", runId: parentId, text: "Start" },
+        {
+          id: MessageId.make("msg:wake"),
+          role: "user",
+          runId: wakeId,
+          text: "Task done",
+          delegatedCompletion: {
+            parentRunId: parentId,
+            generation: 1,
+            taskIds: [NodeId.make("task")],
+          },
+        },
+      ];
+      const allTurnItems = [
+        {
+          id: "reply:parent",
+          type: "assistant_message",
+          messageId: MessageId.make("answer:parent"),
+          runId: parentId,
+          text: "FINAL",
+          streaming: false,
+        },
+      ];
+      const layerTest = ThreadManagementService.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadEventSequence: () => Effect.succeed(0),
+            restartContinuationPending: () => Effect.succeed(false),
+            delegatedTaskResultPending: () => Effect.succeed(false),
+            streamStoredEventsFrom: () => Stream.empty,
+            getThreadRecords: (_id, _fields, filter) =>
+              Effect.succeed({
+                thread: { id: threadId, projectId, deletedAt: null },
+                runs,
+                messages: allMessages.filter(
+                  (message) =>
+                    (filter?.messageRoles === undefined ||
+                      filter.messageRoles.includes(message.role as "user" | "assistant")) &&
+                    (filter?.messageRunIds === undefined ||
+                      filter.messageRunIds.includes(message.runId)),
+                ),
+                turnItems: allTurnItems.filter(
+                  (item) =>
+                    filter?.turnItemRunIds === undefined ||
+                    filter.turnItemRunIds.includes(item.runId),
+                ),
+                subagents: [],
+                providerThreads: [],
+              } as unknown as OrchestrationV2ThreadProjection),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(layerReceiptsTest),
+      );
+      const threads = yield* ThreadManagementService.ThreadManagementService.pipe(
+        Effect.provide(layerTest),
+      );
+      const wait = (runId?: RunId) =>
+        threads
+          .waitForThread({
+            threadId,
+            projectId,
+            ...(runId === undefined ? {} : { runId }),
+            untilDelegatedWorkSettled: true,
+            timeoutMs: 1000,
+          })
+          .pipe(Effect.map(({ resultRun }) => resultRun?.id));
+      expect([yield* wait(parentId), yield* wait()]).toEqual([parentId, parentId]);
+    }),
+);
+
+it.effect("stopDelegatedTasks stops running work before finished remote tasks at any depth", () =>
+  Effect.gen(function* () {
+    const parentId = ThreadId.make("thread:stop-remote-history");
+    const childId = ThreadId.make(`${parentId}:child`);
+    const nestedId = ThreadId.make(`${parentId}:nested`);
+    const finishedRemoteChild = {
+      environmentId: EnvironmentId.make("environment:box"),
+      threadId: ThreadId.make("thread:there"),
+      label: "Box",
+      stoppedThere: true,
+    };
+    const makeTask = (
+      id: string,
+      fields: Partial<OrchestrationV2Subagent>,
+    ): OrchestrationV2Subagent =>
+      ({
+        id: NodeId.make(id),
+        threadId: parentId,
+        runId: null,
+        parentNodeId: NodeId.make("parent-node"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerThreadId: null,
+        childThreadId: null,
+        nativeTaskRef: null,
+        prompt: "Do child work",
+        title: null,
+        model: null,
+        status: "completed",
+        result: "Done",
+        ...fields,
+      }) as OrchestrationV2Subagent;
+
+    const subagentsByThread = new Map<ThreadId, ReadonlyArray<OrchestrationV2Subagent>>([
+      [
+        parentId,
+        [
+          makeTask("remote-old", { remoteChild: finishedRemoteChild }),
+          makeTask("remote-new", { remoteChild: finishedRemoteChild }),
+          makeTask("nested", { childThreadId: nestedId, status: "running", result: null }),
+          makeTask("running", { childThreadId: childId, status: "running", result: null }),
+          makeTask("remote-running", {
+            remoteChild: { ...finishedRemoteChild, stoppedThere: undefined },
+            status: "running",
+            result: null,
+          }),
+        ],
+      ],
+      [
+        nestedId,
+        [makeTask("nested-remote", { threadId: nestedId, remoteChild: finishedRemoteChild })],
+      ],
+      [childId, []],
+    ]);
+
+    type DispatchedCommand = Parameters<Orchestrator.OrchestratorV2Shape["dispatch"]>[0];
+    const dispatched: Array<DispatchedCommand> = [];
+    const layerTest = ThreadManagementService.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadRecords: (threadId) =>
+            Effect.succeed({
+              thread: { id: threadId, deletedAt: null },
+              runs: [],
+              providerThreads: [],
+              turnItems: [],
+              subagents: subagentsByThread.get(threadId) ?? [],
+            } as unknown as OrchestrationV2ThreadProjection),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              dispatched.push(command);
+              return { sequence: dispatched.length, storedEvents: [] } as never;
+            }),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(layerReceiptsTest),
+    );
+
+    const threads = yield* ThreadManagementService.ThreadManagementService.pipe(
+      Effect.provide(layerTest),
+    );
+    const remoteSent: Array<{
+      readonly command: DispatchedCommand;
+      readonly childStopped: boolean;
+      readonly nestedRemoteStopped: boolean;
+    }> = [];
+    yield* threads.stopDelegatedTasks({
+      threadId: parentId,
+      commandId: CommandId.make("stop"),
+      remoteDispatch: (command) =>
+        Effect.sync(() => {
+          remoteSent.push({
+            command,
+            childStopped: dispatched.some(
+              (entry) => entry.type === "thread.stop" && entry.threadId === childId,
+            ),
+            nestedRemoteStopped: dispatched.some(
+              (entry) =>
+                entry.type === "delegated_task.remote.stop" && entry.taskId === "nested-remote",
+            ),
+          });
+          dispatched.push(command);
+          return { sequence: dispatched.length, storedEvents: [] } as never;
+        }),
+    });
+
+    expect(remoteSent).toMatchObject([
+      {
+        command: {
+          type: "delegated_task.remote.complete",
+          commandId: "stop:stop:remote-running",
+          taskId: "remote-running",
+        },
+        childStopped: true,
+        nestedRemoteStopped: false,
+      },
+      {
+        command: {
+          type: "delegated_task.remote.stop",
+          commandId: "stop:stop:remote-old",
+          taskId: "remote-old",
+        },
+        childStopped: true,
+      },
+      {
+        command: {
+          type: "delegated_task.remote.stop",
+          commandId: "stop:stop:remote-new",
+          taskId: "remote-new",
+        },
+        childStopped: true,
+      },
+    ]);
+    // Nested finished remote task is stopped after running work via default dispatch with deterministic commandId.
+    const nestedRemoteIndex = dispatched.findIndex(
+      (entry) => entry.type === "delegated_task.remote.stop" && entry.taskId === "nested-remote",
+    );
+    const childStopIndex = dispatched.findIndex(
+      (entry) => entry.type === "thread.stop" && entry.threadId === childId,
+    );
+    const runningRemoteIndex = dispatched.findIndex(
+      (entry) =>
+        entry.type === "delegated_task.remote.complete" && entry.taskId === "remote-running",
+    );
+    expect(nestedRemoteIndex).toBeGreaterThan(childStopIndex);
+    expect(nestedRemoteIndex).toBeGreaterThan(runningRemoteIndex);
+    expect(dispatched[nestedRemoteIndex]).toMatchObject({
+      type: "delegated_task.remote.stop",
+      commandId: "stop:stop:nested-remote",
+      parentThreadId: nestedId,
+      taskId: "nested-remote",
+    });
+  }),
 );

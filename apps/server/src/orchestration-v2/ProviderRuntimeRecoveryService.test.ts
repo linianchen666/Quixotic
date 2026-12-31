@@ -1,5 +1,6 @@
 import { assert, it, vi } from "@effect/vitest";
 import {
+  CommandId,
   MessageId,
   NodeId,
   ProviderDriverKind,
@@ -1698,5 +1699,108 @@ it.effect("leaves delegated tasks to their own child threads after process loss"
         : [],
     );
     assert.deepEqual(noted, [`subagent ${nativeSubagentId}`]);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("stops usage-limit auto-resume after three startup crashes on unsent resumes", () => {
+  const threadId = ThreadId.make("thread-limit-crash-cap");
+  const priorRunId = RunId.make("run-prior-limited");
+  const unsentResumeRunId = RunId.make("run-unsent-resume-3");
+  const providerInstanceId = ProviderInstanceId.make("codex");
+  const providerThreadId = ProviderThreadId.make("provider-thread-limit");
+  let committedInput: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0] | undefined;
+
+  const projection = {
+    thread: {
+      id: threadId,
+      providerInstanceId,
+      limitRecovery: {
+        requestId: CommandId.make("cmd-old-resume"),
+        runId: priorRunId,
+        resetAt: "2026-12-30T00:00:00.000Z",
+        autoResume: true,
+        crashedResumes: 2,
+      },
+    },
+    providerSessions: [],
+    providerThreads: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    runs: [
+      {
+        id: priorRunId,
+        threadId,
+        ordinal: 1,
+        status: "failed",
+        startedAt: DateTime.makeUnsafe("2026-12-29T23:00:00.000Z"),
+        completedAt: DateTime.makeUnsafe("2026-12-29T23:05:00.000Z"),
+        providerThreadId,
+        providerInstanceId,
+        rootNodeId: null,
+      },
+      {
+        id: unsentResumeRunId,
+        threadId,
+        ordinal: 2,
+        status: "starting",
+        startedAt: null,
+        usageLimitContinuationOfRunId: priorRunId,
+        providerThreadId,
+        providerInstanceId,
+        rootNodeId: null,
+      },
+    ],
+    attempts: [],
+    nodes: [],
+    subagents: [],
+    messages: [],
+    turnItems: [],
+  } as unknown as OrchestrationV2ThreadProjection;
+
+  const layer = ProviderRuntimeRecovery.layer.pipe(
+    Layer.provide(ServerSettings.layerTest()),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getRecoveryThreadIds: () => Effect.succeed([threadId]),
+          getRuntimeRecoveryProjection: () => Effect.succeed(projection),
+          getMessagesById: () => Effect.succeed([]),
+          getThreadRecords: () =>
+            Effect.succeed({ thread: projection.thread, turnItems: [] } as never),
+        }),
+        Layer.mock(EventSink.EventSinkV2)({
+          commitCommand: (input) => {
+            committedInput = input;
+            return Effect.succeed({ committed: true, cancelledEffectCount: 0 } as never);
+          },
+        }),
+        IdAllocator.layer,
+        Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({
+          runRecoveryOnce: Effect.succeed(false),
+        }),
+        Layer.mock(EffectOutbox.EffectOutboxV2)({
+          listByCommandId: () => Effect.succeed([]),
+          reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
+        }),
+      ),
+    ),
+  );
+
+  return Effect.gen(function* () {
+    yield* (yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService).reconcile("startup");
+    const events = committedInput?.events ?? [];
+    const metaEvent = events.find((e) => e.type === "thread.metadata-updated");
+    assert.isDefined(metaEvent);
+    if (metaEvent?.type === "thread.metadata-updated") {
+      assert.strictEqual(metaEvent.payload.limitRecovery?.autoResume, false);
+      assert.strictEqual(metaEvent.payload.limitRecovery?.crashedResumes, 3);
+    }
+    const notice = events.find(
+      (e) =>
+        e.type === "turn-item.updated" &&
+        e.payload.type === "system_notice" &&
+        e.payload.title === "Auto-resume stopped",
+    );
+    assert.isDefined(notice);
   }).pipe(Effect.provide(layer));
 });

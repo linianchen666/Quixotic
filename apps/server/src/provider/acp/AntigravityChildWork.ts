@@ -43,7 +43,9 @@ const BATCH_TRANSCRIPT_BYTES = 512 * 1024;
 const STEP_TEXT_CAP = 4_000;
 const TOOL_INPUT_CAP = 1_000;
 const MAX_MESSAGE_FILES = 256;
+const MAX_REMEMBERED_INBOXES = 16;
 const MAX_DETACHED_CHILDREN = 64;
+const INBOX_READ_CONCURRENCY = 32;
 
 /** T3's title for a batch whose launch text it never saw. */
 export const ANTIGRAVITY_SUBAGENT_BATCH_TITLE = "Antigravity subagent batch";
@@ -1206,26 +1208,97 @@ const decodeDetachedSubagent = Schema.decodeUnknownOption(
   ),
 );
 
-/** A conversation's inbox. Throws past a bound or on a file it cannot read, so nothing is proven. */
-async function readInbox(profileRoot: string, conversationId: string) {
+async function listInbox(profileRoot: string, conversationId: string) {
   const directory = ["antigravity-acp", "brain", conversationId, ".system_generated", "messages"];
   const inbox = await antigravityManagedPath(profileRoot, directory, "directory");
-  if (inbox === undefined) return [];
+  if (inbox === undefined) return undefined;
   // `read.json` is the runtime's read receipts, not a message.
   const names = (await NodeFSP.readdir(inbox.path)).filter(
     (name) => name.endsWith(".json") && name !== "read.json",
   );
-  if (names.length > MAX_MESSAGE_FILES) throw new Error("Too many messages");
-  return Promise.all(
-    names.map(async (name) => {
-      const file = await antigravityManagedPath(profileRoot, [...directory, name], "file");
-      if (file === undefined || file.info.size > MAX_STEP_BYTES) throw new Error("Unreadable");
-      return Option.getOrThrow(decodeChildMessage(await NodeFSP.readFile(file.path, "utf8")));
-    }),
-  );
+  return { directory, path: inbox.path, names };
 }
 
-type ChildMessage = Awaited<ReturnType<typeof readInbox>>[number];
+/** Streams messages in bounded batches. Throws on an unreadable file. */
+async function forEachMessageFile(
+  profileRoot: string,
+  directory: ReadonlyArray<string>,
+  names: ReadonlyArray<string>,
+  onMessage: (message: ChildMessage, name: string) => void,
+): Promise<void> {
+  for (let offset = 0; offset < names.length; offset += INBOX_READ_CONCURRENCY) {
+    const batch = await Promise.all(
+      names.slice(offset, offset + INBOX_READ_CONCURRENCY).map(async (name) => {
+        const file = await antigravityManagedPath(profileRoot, [...directory, name], "file");
+        if (file === undefined || file.info.size > MAX_STEP_BYTES) throw new Error("Unreadable");
+        const raw = await NodeFSP.readFile(file.path, "utf8");
+        return { name, message: Option.getOrThrow(decodeChildMessage(raw)) };
+      }),
+    );
+    for (const { name, message } of batch) {
+      onMessage(message, name);
+    }
+  }
+}
+
+/** A conversation's inbox. Throws past a bound or on a file it cannot read, so nothing is proven. */
+async function readInbox(profileRoot: string, conversationId: string) {
+  const inbox = await listInbox(profileRoot, conversationId);
+  if (inbox === undefined) return [];
+  if (inbox.names.length > MAX_MESSAGE_FILES) throw new Error("Too many messages");
+  const messages: Array<ChildMessage> = [];
+  await forEachMessageFile(profileRoot, inbox.directory, inbox.names, (message) => {
+    messages.push(message);
+  });
+  return messages;
+}
+
+type ChildMessage = Option.Option.Value<ReturnType<typeof decodeChildMessage>>;
+
+interface ParentInboxSummary {
+  readonly names: Set<string>;
+  readonly reported: Set<string>;
+}
+
+const longParentInboxes = new Map<string, ParentInboxSummary>();
+
+/**
+ * Polls reread the parent's inbox, so past `MAX_MESSAGE_FILES` only files not summarized yet are
+ * opened. agy writes a message file once and never edits it; a removed one starts the summary over.
+ */
+function parentInboxSummary(inboxPath: string, names: ReadonlyArray<string>): ParentInboxSummary {
+  const fresh = (): ParentInboxSummary => ({
+    names: new Set(),
+    reported: new Set(),
+  });
+  if (names.length <= MAX_MESSAGE_FILES) return fresh();
+  const known = longParentInboxes.get(inboxPath);
+  const present = known === undefined ? 0 : names.filter((name) => known.names.has(name)).length;
+  const summary = known !== undefined && present === known.names.size ? known : fresh();
+  longParentInboxes.delete(inboxPath);
+  longParentInboxes.set(inboxPath, summary);
+  if (longParentInboxes.size > MAX_REMEMBERED_INBOXES) {
+    const [oldest] = longParentInboxes.keys();
+    if (oldest !== undefined) longParentInboxes.delete(oldest);
+  }
+  return summary;
+}
+
+async function readParentInbox(
+  profileRoot: string,
+  rootSessionId: string,
+): Promise<ReadonlySet<string>> {
+  const inbox = await listInbox(profileRoot, rootSessionId);
+  if (inbox === undefined) return new Set();
+  const summary = parentInboxSummary(inbox.path, inbox.names);
+  const unread = inbox.names.filter((name) => !summary.names.has(name));
+  await forEachMessageFile(profileRoot, inbox.directory, unread, (message, name) => {
+    summary.reported.add(message.sender);
+    summary.names.add(name);
+  });
+  // A copy, because an overlapping read of the same inbox may still add to the summary.
+  return new Set(summary.reported);
+}
 
 async function listDetachedChildIds(
   profileRoot: string,
@@ -1604,9 +1677,7 @@ export const readAntigravityChildrenAtWork = Effect.fn("readAntigravityChildrenA
           ? undefined
           : await listDetachedChildIds(profileRoot, input.rootSessionId);
       if (profileRoot === undefined || childIds === undefined) return [];
-      const reported = new Set(
-        (await readInbox(profileRoot, input.rootSessionId)).map((message) => message.sender),
-      );
+      const reported = await readParentInbox(profileRoot, input.rootSessionId);
       const swarmMembers = await readDiskSwarmMembersByConversationId(
         profileRoot,
         input.rootSessionId,
