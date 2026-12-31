@@ -86,6 +86,12 @@ const ICON_PATHS: Record<string, ReadonlyArray<{ tag: string; attrs: Record<stri
     { tag: "path", attrs: { d: "M12 8v6" } },
     { tag: "path", attrs: { d: "M9 11h6" } },
   ],
+  moon: [
+    {
+      tag: "path",
+      attrs: { d: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" },
+    },
+  ],
   pin: [
     { tag: "path", attrs: { d: "M12 17v5" } },
     {

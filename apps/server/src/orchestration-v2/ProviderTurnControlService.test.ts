@@ -219,6 +219,13 @@ function layerSessions(
       release: () => Effect.void,
       detach: () => Effect.void,
       otherWorkingThreads: () => Effect.succeed([]),
+      hibernateThread: () =>
+        Effect.succeed({
+          outcome: "already_hibernated",
+          releasedSessionCount: 0,
+          unloadedThreadCount: 0,
+          sharedWithThreadIds: [],
+        }),
       releaseUnlessBusy: () => Effect.succeed(true),
       forgetLoadedProviderThread: () => Effect.void,
       subscribePromptSuggestion: () => Stream.empty,

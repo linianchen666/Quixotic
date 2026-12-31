@@ -1196,6 +1196,51 @@ it.effect.each([
   }),
 );
 
+it.effect("hibernation refuses deleted threads before touching the provider", () =>
+  Effect.gen(function* () {
+    const liveId = ThreadId.make("thread:hibernate:live");
+    const deletedId = ThreadId.make("thread:hibernate:deleted");
+    const requested: ThreadId[] = [];
+    const now = yield* DateTime.now;
+    const layerTest = ThreadManagementService.layer.pipe(
+      Layer.provide(
+        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
+          hibernateThread: ({ threadId }) =>
+            Effect.sync(() => {
+              requested.push(threadId);
+              return {
+                outcome: "already_hibernated" as const,
+                releasedSessionCount: 0,
+                unloadedThreadCount: 0,
+                sharedWithThreadIds: [],
+              };
+            }),
+        }),
+      ),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getThreadRecords: (id) =>
+            Effect.succeed({
+              thread: { id, deletedAt: id === deletedId ? now : null },
+            } as unknown as OrchestrationV2ThreadProjection),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provide(layerReceiptsTest),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ThreadManagementService.ThreadManagementService;
+      expect((yield* Effect.flip(service.hibernateThread({ threadId: deletedId }))).reason).toBe(
+        "deleted",
+      );
+      expect((yield* service.hibernateThread({ threadId: liveId })).outcome).toBe(
+        "already_hibernated",
+      );
+      expect(requested).toEqual([liveId]);
+    }).pipe(Effect.provide(layerTest));
+  }),
+);
+
 it.effect("Force stop refuses once a newer run has started, before killing anything", () =>
   Effect.gen(function* () {
     const threadId = ThreadId.make("thread:thread-management:force-stop-superseded");

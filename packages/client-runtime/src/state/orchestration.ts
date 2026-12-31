@@ -208,6 +208,10 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       label: "environment-data:orchestration:force-stop-thread",
       tag: ORCHESTRATION_V2_WS_METHODS.forceStopThread,
     }),
+    hibernateThread: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:hibernate-thread",
+      tag: ORCHESTRATION_V2_WS_METHODS.hibernateThread,
+    }),
     turnItem: (target: {
       readonly environmentId: EnvironmentId;
       readonly input: OrchestrationV2GetTurnItemInput;

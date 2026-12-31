@@ -43,6 +43,20 @@ const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 
+it("preserves default, disabled and custom idle hibernation settings across client writes", () => {
+  expect(decodeServerSettings({}).sessionIdleHibernateMinutes).toBeNull();
+  for (const sessionIdleHibernateMinutes of [null, 0, 1, 1440]) {
+    const patch = { sessionIdleHibernateMinutes };
+    expect(decodeClientServerSettingsPatch(patch)).toEqual(patch);
+    expect(decodeServerSettings(patch).sessionIdleHibernateMinutes).toBe(
+      sessionIdleHibernateMinutes,
+    );
+  }
+  for (const sessionIdleHibernateMinutes of [-1, 0.5, 1441, "5"]) {
+    expect(() => decodeServerSettingsPatch({ sessionIdleHibernateMinutes })).toThrow();
+  }
+});
+
 it("drops theme defaults and the lifecycle webhook from a client's settings patch", () => {
   expect(
     decodeClientServerSettingsPatch({

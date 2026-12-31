@@ -868,6 +868,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("caffeinate sleep prevent stay awake power laptop lid inhibit")],
   },
   {
+    id: "session-idle-hibernate",
+    title: msg("Hibernate idle sessions"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    searchTerms: [msg("idle timeout hibernate sleep release process memory wake resume provider")],
+  },
+  {
     id: "background-activity",
     title: msg("Background activity"),
     to: "/settings/maintenance",

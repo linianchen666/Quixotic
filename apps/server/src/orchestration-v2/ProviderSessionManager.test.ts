@@ -2271,6 +2271,7 @@ const idleReleaseAroundRun = (start: "compactThread" | "resumeTurn") =>
         : runtime.resumeTurn!({ ...run, messageId });
 
       // A running compaction or continuation can go minutes without a provider event.
+      assert.equal((yield* manager.hibernateThread({ threadId })).outcome, "busy");
       yield* TestClock.adjust("2 seconds");
       assert.isTrue(yield* manager.isLive(providerSessionId));
 
@@ -6348,4 +6349,188 @@ it.effect(
         Effect.scoped,
       );
     }),
+);
+
+const openHibernateFixture = Effect.fnUntraced(function* () {
+  const eventSink = yield* EventSink.EventSinkV2;
+  const idAllocator = yield* IdAllocator.IdAllocatorV2;
+  const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const now = yield* DateTime.now;
+  const threadId = ThreadId.make("hibernate");
+  const providerSessionId = yield* idAllocator.allocate.providerSession({
+    providerInstanceId: modelSelection.instanceId,
+    threadId,
+  });
+  const providerThread = makeProviderThread({ idAllocator, threadId, providerSessionId, now });
+  yield* eventSink.write({
+    events: [
+      yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+      {
+        id: yield* idAllocator.allocate.event({ threadId }),
+        type: "provider-thread.updated",
+        threadId,
+        occurredAt: now,
+        payload: providerThread,
+      },
+    ],
+  });
+  const resume = Effect.gen(function* () {
+    const runtime = yield* manager.open({
+      threadId,
+      providerSessionId,
+      modelSelection,
+      runtimePolicy,
+    });
+    return yield* runtime.resumeThread({ threadId, providerThread, modelSelection, runtimePolicy });
+  });
+  yield* resume;
+  return {
+    threadId,
+    providerSessionId,
+    manager,
+    resume,
+    providerThread,
+    idAllocator,
+    now,
+    eventSink,
+  };
+});
+
+it.effect("hibernation closes an idle runtime once and restores the same native thread", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const { manager, threadId, providerSessionId, resume, providerThread } =
+        yield* openHibernateFixture();
+      const first = yield* manager.hibernateThread({ threadId });
+      assert.equal(first.outcome, "hibernated");
+      assert.equal(first.releasedSessionCount, 1);
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+      assert.equal((yield* manager.hibernateThread({ threadId })).outcome, "already_hibernated");
+      assert.equal((yield* Ref.get(state)).closeCount, 1);
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const projection = yield* store.getThreadProjection(threadId);
+      assert.equal(projection.thread.deletedAt, null);
+      assert.deepEqual(
+        projection.providerThreads[0]?.nativeThreadRef,
+        providerThread.nativeThreadRef,
+      );
+      assert.deepEqual((yield* resume).nativeThreadRef, providerThread.nativeThreadRef);
+      assert.equal((yield* Ref.get(state)).resumeCount, 2);
+      assert.equal((yield* Ref.get(state)).openCount, 2);
+    }).pipe(Effect.provide(layerTest({ state, capabilities: ExclusiveCapabilities })));
+  }),
+);
+
+it.effect("hibernation unloads only the requested shared thread and allows it to resume", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const { manager, parent, resumeChild } = yield* makeNativeChildFixture();
+      yield* resumeChild;
+      const threadId = ThreadId.make("native-child");
+      const result = yield* manager.hibernateThread({ threadId });
+      assert.equal(result.outcome, "unloaded");
+      assert.deepEqual(result.sharedWithThreadIds, [parent.threadId]);
+      assert.isTrue(yield* manager.isLive(parent.providerSessionId));
+      assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, ["native-child-thread"]);
+      assert.equal((yield* manager.hibernateThread({ threadId })).outcome, "already_hibernated");
+      yield* resumeChild;
+      assert.equal((yield* Ref.get(state)).resumeCount, 2);
+      assert.equal((yield* Ref.get(state)).openCount, 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest({ state })));
+  }),
+);
+
+it.effect("a timed out hibernation leaves the shared session attached for retry", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    let attempts = 0;
+    const beforeUnload = Effect.suspend(() => (++attempts === 1 ? Effect.never : Effect.void));
+    yield* Effect.gen(function* () {
+      const { manager, parent, resumeChild } = yield* makeNativeChildFixture();
+      yield* resumeChild;
+      const threadId = ThreadId.make("native-child");
+      const unloading = yield* manager
+        .hibernateThread({ threadId })
+        .pipe(Effect.flip, Effect.forkScoped);
+      yield* TestClock.adjust("11 seconds");
+      assert.equal((yield* Fiber.join(unloading))._tag, "ProviderSessionReleaseError");
+      assert.isTrue(yield* manager.isLive(parent.providerSessionId));
+      assert.equal((yield* manager.hibernateThread({ threadId })).outcome, "unloaded");
+      assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, ["native-child-thread"]);
+    }).pipe(Effect.scoped, Effect.provide(layerTest({ state, beforeUnload })));
+  }),
+);
+
+it.effect("hibernation protects live approval requests even when the idle timer expires", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const fixture = yield* openHibernateFixture();
+      const { manager, threadId, providerSessionId, eventSink } = fixture;
+      const pending = yield* makePendingRuntimeRequestEvents(fixture);
+      yield* eventSink.write({ events: pending.events });
+      assert.equal((yield* manager.hibernateThread({ threadId })).outcome, "busy");
+      yield* TestClock.adjust("3 seconds");
+      assert.isTrue(yield* manager.isLive(providerSessionId));
+      assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, []);
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      assert.equal(
+        (yield* store.getThreadProjection(threadId)).runtimeRequests[0]?.status,
+        "pending",
+      );
+    }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 1000 })));
+  }),
+);
+
+it.effect("hibernation does not kill a background command", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const { manager, threadId, providerSessionId } = yield* openHibernateFixture();
+      assert.equal((yield* manager.hibernateThread({ threadId })).outcome, "busy");
+      assert.isTrue(yield* manager.isLive(providerSessionId));
+    }).pipe(Effect.provide(layerTest({ state, hasPendingBackgroundWork: Effect.succeed(true) })));
+  }),
+);
+
+it.effect("hibernation updates existing timers when disabled and re-enabled", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const settings = yield* ServerSettings.ServerSettingsService.pipe(
+      Effect.provide(ServerSettings.layerTest({ sessionIdleHibernateMinutes: 1 })),
+    );
+    const changes = yield* Queue.unbounded<Effect.Success<typeof settings.getSettings>>();
+    const service = ServerSettings.ServerSettingsService.of({
+      ...settings,
+      subscribeChanges: Effect.succeed(Stream.fromQueue(changes)),
+    });
+    yield* Effect.gen(function* () {
+      const { manager, providerSessionId } = yield* openHibernateFixture();
+      yield* TestClock.adjust("30 seconds");
+      yield* Queue.offer(
+        changes,
+        yield* settings.updateSettings({ sessionIdleHibernateMinutes: 0 }),
+      );
+      yield* TestClock.adjust("35 minutes");
+      assert.isTrue(yield* manager.isLive(providerSessionId));
+      assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, []);
+      yield* Queue.offer(
+        changes,
+        yield* settings.updateSettings({ sessionIdleHibernateMinutes: 1 }),
+      );
+      yield* TestClock.adjust("59 seconds");
+      assert.isTrue(yield* manager.isLive(providerSessionId));
+      yield* TestClock.adjust("1 second");
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+    }).pipe(
+      Effect.provide(
+        layerTest({
+          state,
+          serverSettingsLayer: Layer.succeed(ServerSettings.ServerSettingsService, service),
+        }),
+      ),
+    );
+  }),
 );

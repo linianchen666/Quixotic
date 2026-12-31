@@ -4132,6 +4132,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
+  hibernateThread: "orchestration.hibernateThread",
   getTurnItem: "orchestration.getTurnItem",
   launchThread: "orchestration.launchThread",
   subscribeShell: "orchestration.subscribeShell",
@@ -4596,6 +4597,54 @@ export class OrchestrationV2ForceStopThreadError extends Schema.TaggedError<Orch
   }
 }
 
+export const OrchestrationV2HibernateThreadInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type OrchestrationV2HibernateThreadInput = typeof OrchestrationV2HibernateThreadInput.Type;
+
+export const OrchestrationV2HibernateThreadOutcome = Schema.Literals([
+  "hibernated",
+  "unloaded",
+  "already_hibernated",
+  "busy",
+]);
+export type OrchestrationV2HibernateThreadOutcome =
+  typeof OrchestrationV2HibernateThreadOutcome.Type;
+
+export const OrchestrationV2HibernateThreadResult = Schema.Struct({
+  /**
+   * `hibernated`: released one or more idle provider OS processes for this thread.
+   * `unloaded`: unloaded this thread from shared provider processes without stopping sibling threads.
+   * `already_hibernated`: the thread had no live provider session attached.
+   * `busy`: the thread has an active run, pending request, or pending background work and was not touched.
+   */
+  outcome: OrchestrationV2HibernateThreadOutcome,
+  releasedSessionCount: NonNegativeInt,
+  unloadedThreadCount: NonNegativeInt,
+  sharedWithThreadIds: Schema.Array(ThreadId),
+});
+export type OrchestrationV2HibernateThreadResult = typeof OrchestrationV2HibernateThreadResult.Type;
+
+export class OrchestrationV2HibernateThreadError extends Schema.TaggedError<OrchestrationV2HibernateThreadError>()(
+  "OrchestrationV2HibernateThreadError",
+  {
+    threadId: ThreadId,
+    reason: Schema.optional(Schema.Literals(["not_found", "deleted"])),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "not_found":
+        return "Thread not found.";
+      case "deleted":
+        return "Cannot hibernate a deleted thread.";
+      default:
+        return "Failed to hibernate the thread session.";
+    }
+  }
+}
+
 export const OrchestrationV2GetWorkflowScriptInput = Schema.Struct({
   threadId: ThreadId,
   scriptPath: TrimmedNonEmptyString,
@@ -4841,6 +4890,10 @@ export const OrchestrationV2RpcSchemas = {
   forceStopThread: {
     input: OrchestrationV2ForceStopThreadInput,
     output: OrchestrationV2ForceStopThreadResult,
+  },
+  hibernateThread: {
+    input: OrchestrationV2HibernateThreadInput,
+    output: OrchestrationV2HibernateThreadResult,
   },
   getWorkflowScript: {
     input: OrchestrationV2GetWorkflowScriptInput,

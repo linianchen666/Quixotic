@@ -88,4 +88,30 @@ describe("buildThreadActionMenuItems", () => {
     const items = buildThreadActionMenuItems({ ...baseState, canRename: false });
     expect(items.filter((item) => item.disabled).map((item) => item.id)).toEqual(["rename"]);
   });
+
+  it("includes hibernate when supported and disables it while running or without operate permission", () => {
+    const idleItems = buildThreadActionMenuItems({
+      ...baseState,
+      supports: { ...baseState.supports, hibernate: true },
+    });
+    expect(idleItems.find((item) => item.id === "hibernate")).toMatchObject({
+      id: "hibernate",
+      icon: "moon",
+      disabled: false,
+    });
+
+    const runningItems = buildThreadActionMenuItems({
+      ...baseState,
+      isRunning: true,
+      supports: { ...baseState.supports, hibernate: true },
+    });
+    expect(runningItems.find((item) => item.id === "hibernate")?.disabled).toBe(true);
+
+    const readOnlyItems = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      supports: { ...baseState.supports, hibernate: true },
+    });
+    expect(readOnlyItems.find((item) => item.id === "hibernate")?.disabled).toBe(true);
+  });
 });
