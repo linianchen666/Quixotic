@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createThreadNotificationGate,
+  isAttentionQuietForNotification,
+  isInAttentionQuietHours,
   isSnoozedForNotification,
   RELEASED_COMPLETION_GRACE_MS,
   type ThreadNotificationObservation,
@@ -28,6 +30,7 @@ const woke = (at: number): ThreadNotificationObservation => ({
 });
 const visible = { archived: false, quiet: false, snoozed: false };
 const snoozed = { ...visible, snoozed: true };
+const attentionQuiet = { ...visible, attentionQuiet: true };
 
 function fakeTimers(): Disposable {
   vi.useFakeTimers();
@@ -202,6 +205,35 @@ describe("createThreadNotificationGate", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
+  it("silences attention during quiet hours without replaying after, while still notifying completions", () => {
+    const { notify, observe } = harness();
+    observe(working);
+    const approval = { ...working, attention: "approval:req-1", requestId: "req-1" };
+    observe(approval, attentionQuiet);
+    expect(notify).not.toHaveBeenCalled();
+    // Same attention observed after quiet hours does not backfill.
+    observe({ ...approval });
+    expect(notify).not.toHaveBeenCalled();
+    // A new attention after quiet hours notifies normally.
+    observe({ ...working, attention: "input:req-2", requestId: "req-2" });
+    expect(notify.mock.calls).toEqual([["thread", "input"]]);
+    // Switching back to the quieted request in the same stretch still does not replay.
+    observe(approval);
+    expect(notify).toHaveBeenCalledTimes(1);
+    // Request-less attention (e.g. failed) silenced in quiet hours also does not backfill.
+    const failed = { ...working, attention: "run-2:failed", requestId: null };
+    observe(failed, attentionQuiet);
+    observe({ ...failed });
+    expect(notify).toHaveBeenCalledTimes(1);
+    // Normal completions keep notifying during quiet hours.
+    observe(working, attentionQuiet);
+    observe(completed(1), attentionQuiet);
+    expect(notify.mock.calls).toEqual([
+      ["thread", "input"],
+      ["thread", "completion"],
+    ]);
+  });
+
   it("drops a pending wake completion when the thread is removed or the gate is cleared", () => {
     using _timers = fakeTimers();
     for (const reset of [
@@ -242,5 +274,30 @@ describe("isSnoozedForNotification", () => {
     ],
   ])("a completion %s is suppressed: %s", (_name, shell, completedAt, now, expected) => {
     expect(isSnoozedForNotification(shell, completedAt, now)).toBe(expected);
+  });
+});
+
+describe("isAttentionQuietForNotification", () => {
+  const local = (hour: number, minute = 0, second = 0, ms = 0) =>
+    new Date(2026, 0, 1, hour, minute, second, ms).getTime();
+
+  it.each([
+    ["at 00:00:00.000", local(0, 0, 0, 0), true],
+    ["at 09:59:59.999", local(9, 59, 59, 999), true],
+    ["at 10:00:00.000", local(10, 0, 0, 0), false],
+    ["at 23:59:59.999", local(23, 59, 59, 999), false],
+  ])("isInAttentionQuietHours %s -> %s", (_name, timestamp, expected) => {
+    expect(isInAttentionQuietHours(timestamp)).toBe(expected);
+  });
+
+  it.each([
+    ["event and delivery in quiet hours", local(3, 0), local(3, 1), true],
+    ["delayed delivery crossing 10:00 (09:59 -> 10:01)", local(9, 59), local(10, 1), true],
+    ["delayed delivery crossing 00:00 (23:59 -> 00:01)", local(23, 59), local(0, 1), true],
+    ["event and delivery outside quiet hours", local(10, 0), local(10, 5), false],
+    ["null attentionAt inside quiet hours", null, local(8, 0), true],
+    ["null attentionAt outside quiet hours", null, local(12, 0), false],
+  ])("%s -> %s", (_name, attentionAt, now, expected) => {
+    expect(isAttentionQuietForNotification(attentionAt, now)).toBe(expected);
   });
 });

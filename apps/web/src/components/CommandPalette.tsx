@@ -77,6 +77,7 @@ import {
   MessageSquareIcon,
   PaletteIcon,
   RotateCcwIcon,
+  InboxIcon,
   SettingsIcon,
   MonitorIcon,
   PinIcon,
@@ -100,7 +101,8 @@ import {
   type ReactNode,
 } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomSet, useAtomValue } from "@effect/atom-react";
+import { inboxOpenAtom } from "../state/needsInput";
 
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstraps";
@@ -556,6 +558,7 @@ function OpenCommandPaletteDialog(props: {
         delegatedUnderParent,
       ),
   );
+  const openInbox = useAtomSet(inboxOpenAtom);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const providersByEnvironment = useEnvironmentProviders();
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
@@ -1808,6 +1811,17 @@ function OpenCommandPaletteDialog(props: {
       },
     });
   }
+
+  actionItems.push({
+    kind: "action",
+    value: "action:needs-input",
+    searchTerms: ["inbox", "approval", "failed", "waiting", "input"],
+    title: gt("Needs input"),
+    icon: <InboxIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      openInbox(true);
+    },
+  });
 
   actionItems.push({
     kind: "action",

@@ -123,7 +123,9 @@ const thread = {
 let focused = false;
 let visibility = "visible";
 
-const SHELL_NOW = DateTime.makeUnsafe("2026-09-13T07:00:00.000Z");
+// Requests in existing notification tests should arrive outside device-local quiet hours in every TZ.
+const LOCAL_NOON = new Date(2026, 8, 13, 12).getTime();
+const SHELL_NOW = DateTime.makeUnsafe(LOCAL_NOON);
 
 function toV2ThreadShell(input: typeof thread) {
   const latestTurn = input.latestTurn;
@@ -194,6 +196,7 @@ function shell(overrides: Partial<typeof thread> = {}, ...others: Partial<typeof
 function setup() {
   vi.clearAllMocks();
   const stack = new AsyncDisposableStack();
+  const clock = stack.use(vi.spyOn(Date, "now").mockReturnValue(LOCAL_NOON));
   registry = AtomRegistry.make();
   const testRegistry = registry;
   stack.defer(() => testRegistry.dispose());
@@ -226,6 +229,7 @@ function setup() {
     },
   } as unknown as AnyRouter;
   return {
+    clock,
     start: () => {
       stack.defer(startThreadNotifications(testRegistry, router));
     },
@@ -240,6 +244,30 @@ function setup() {
     [Symbol.asyncDispose]: () => stack.disposeAsync(),
   };
 }
+
+it.each([true, false])(
+  "keeps quiet requests silent without replay (focused: %s)",
+  async (inApp) => {
+    await using app = setup();
+    state.mode = "notifications-and-sound";
+    state.inApp = inApp;
+    focused = inApp;
+    app.clock.mockReturnValue(new Date(2026, 8, 14, 9, 59).getTime());
+    app.start();
+    const waiting = shell({ hasPendingApprovals: true });
+    state.shells.set("one", waiting);
+    state.shells.set("two", shell({ session: { status: "error" } }));
+    app.clock.mockReturnValue(new Date(2026, 8, 14, 10).getTime());
+    state.shells.set("one", shell({ hasPendingApprovals: true }));
+    expect(state.sound).not.toHaveBeenCalled();
+    expect(state.toast).not.toHaveBeenCalled();
+    expect(TestNotification.sent).toHaveLength(0);
+    state.shells.set("one", shell({ hasPendingUserInput: true, pendingRequestId: "fresh" }));
+    expect(state.sound).toHaveBeenCalledTimes(1);
+    expect(state.toast).toHaveBeenCalledTimes(inApp ? 1 : 0);
+    expect(TestNotification.sent).toHaveLength(inApp ? 0 : 1);
+  },
+);
 
 it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
   "badges %s and clears when notifications are disabled",

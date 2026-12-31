@@ -29,6 +29,14 @@ Threads don't require a project. Pick **No project** (or press `mod+alt+n` on we
 - **Undo** (web/desktop): Unpinning, settling, snoozing, archiving, or discarding a draft shows a 5-second **Undo** toast (`mod+z`).
 - **Titles**: Choose **Regenerate title** from a thread's menu, or customize title style in **Settings → Threads → Text generation → Thread title instructions** (global or per-project).
 
+### Needs input
+
+Open **Needs input** in the sidebar or command palette on desktop or web, including a phone browser. The inbox lists pending approvals, questions and unresolved failures across connected machines, including child threads. The newest requests appear first. Archived threads and threads hidden by tag filters stay out of the inbox.
+
+Expand a row and check the machine, project and request before you approve or decline. You can also answer a question or mark a failure as settled. Use **Open thread** to review the conversation, attach a file, provide a secret or resume work. Read-only connections cannot submit decisions. If a machine disconnects, its rows return after the connection refreshes.
+
+From midnight until 10 AM in the device's local time zone, the inbox keeps updating without sounds, pop-ups or desktop alerts for items needing attention. These alerts are never replayed. Normal completion notifications keep their existing settings.
+
 ### Working section (beta)
 
 Enabled by default (**Settings → General → Working section**, per device). On web and desktop, threads that are running or monitoring background work move above Pinned and Active. When a thread finishes or needs your attention, it returns to its usual place in Pinned, Active, or its project folder.

@@ -10,7 +10,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useEnvironmentScope } from "../../state/session";
 import { childThreadApprovalsAtom, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -18,7 +18,14 @@ import { ApprovalText } from "./ApprovalText";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { PushHooksApprovalDetails } from "./PushHooksApprovalDetails";
 
-function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
+export function ThreadApprovalCard({
+  entry,
+  isCurrent,
+}: {
+  entry: ChildThreadApproval;
+  isCurrent?: () => boolean;
+}) {
+  const submitting = useRef(false);
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
   const respond = useAtomCommand(threadEnvironment.respondToApproval, { reportFailure: false });
   const gt = useGT();
@@ -56,16 +63,20 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
           {fullAccessOverrideExplanation(approval.fullAccessOverride, messages)}
         </p>
       ) : null}
-      <div className="mt-2 flex flex-wrap gap-2">
+      <div
+        className="mt-2 flex flex-wrap gap-2 max-sm:data-inbox:[&_button]:min-h-11 max-sm:data-inbox:[&_button]:min-w-11"
+        data-inbox={isCurrent ? true : undefined}
+      >
         <ComposerPendingApprovalActions
-          presentation="inline"
+          presentation={isCurrent ? "composer" : "inline"}
           requestId={approval.requestId}
           isResponding={responding}
           canRespond={approval.responseCapability === "live"}
           disabled={!canRespond}
           options={approval.options}
           onRespondToApproval={async (requestId, decision) => {
-            if (!canRespond || responding) return;
+            if (!canRespond || submitting.current || (isCurrent && !isCurrent())) return;
+            submitting.current = true;
             setResponding(true);
             setError(null);
             const result = await respond({
@@ -80,7 +91,10 @@ function ChildApproval({ entry }: { entry: ChildThreadApproval }) {
                   : gt("Failed to submit approval decision."),
               );
             }
-            setResponding(false);
+            if (!isCurrent || result._tag !== "Success") {
+              submitting.current = false;
+              setResponding(false);
+            }
             return result;
           }}
         />
@@ -100,7 +114,7 @@ export function ChildThreadApprovals({ threadRef }: { threadRef: ScopedThreadRef
   return (
     <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto">
       {approvals.map((entry) => (
-        <ChildApproval
+        <ThreadApprovalCard
           key={JSON.stringify([
             entry.thread.environmentId,
             entry.thread.threadId,

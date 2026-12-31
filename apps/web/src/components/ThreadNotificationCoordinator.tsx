@@ -11,6 +11,7 @@ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entitie
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import type { AtomRegistry } from "effect/reactivity";
 import {
@@ -37,6 +38,7 @@ import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.logic";
 import {
   createThreadNotificationGate,
+  isAttentionQuietForNotification,
   isSnoozedForNotification,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
@@ -48,6 +50,7 @@ interface NotificationState extends ThreadNotificationObservation {
   readonly subagentRequest: PendingSubagentRequest | null;
   readonly thread: EnvironmentThreadShell;
   readonly status: SidebarThreadStatus;
+  readonly attentionAt: number | null;
 }
 
 type ToastId = ReturnType<typeof toastManager.add>;
@@ -157,8 +160,11 @@ export function startThreadNotifications(
                 ? m(msg("Guest request"))
                 : m(msg("Input needed"));
     if (hasNotificationSound(mode)) {
-      void playNotificationSound(kind, () =>
-        hasNotificationSound(getClientSettings().notificationMode),
+      void playNotificationSound(
+        kind,
+        () =>
+          hasNotificationSound(getClientSettings().notificationMode) &&
+          (kind !== "input" || !isAttentionQuietForNotification(state.attentionAt, Date.now())),
       );
     }
     if (
@@ -286,12 +292,26 @@ export function startThreadNotifications(
       const settled = completed && !monitorHoldsWakeCompletion(rawThread);
       const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
       const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
+      const parsedUpdatedAt = Date.parse(thread.updatedAt);
+      const updatedAt = Number.isFinite(parsedUpdatedAt) ? parsedUpdatedAt : null;
+      const attentionAt = !needsAttention
+        ? null
+        : requestId !== null
+          ? rawThread.pendingRuntimeRequest !== null
+            ? DateTime.toEpochMillis(rawThread.pendingRuntimeRequest.createdAt)
+            : null
+          : status === "failed" || status === "limited"
+            ? (completedAt ?? updatedAt)
+            : status === "request"
+              ? updatedAt
+              : null;
       const state = {
         raw: rawThread,
         subagentRequest,
         thread,
         status,
         attention,
+        attentionAt,
         requestId,
         settled,
         completedAt: settled ? completedAt : null,
@@ -309,6 +329,7 @@ export function startThreadNotifications(
         archived: state.thread.archivedAt !== null,
         quiet: state.raw.latestRunStopRequested === true,
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
+        attentionQuiet: isAttentionQuietForNotification(state.attentionAt, now),
       });
     }
   };

@@ -21,6 +21,20 @@ export interface ThreadNotificationObservation {
 /** Matches the push relay's completion confirmation: a final wake can start right after a progress wake. */
 export const RELEASED_COMPLETION_GRACE_MS = 5_000;
 
+export function isInAttentionQuietHours(timestampMs: number): boolean {
+  return new Date(timestampMs).getHours() < 10;
+}
+
+/**
+ * Whether attention notifications are suppressed by device-local quiet hours [00:00, 10:00).
+ * Suppresses if either delivery time (`now`) or event time (`attentionAt`) falls in quiet hours,
+ * handling delayed delivery across either boundary without replaying later.
+ */
+export function isAttentionQuietForNotification(attentionAt: number | null, now: number): boolean {
+  if (isInAttentionQuietHours(now)) return true;
+  return attentionAt !== null && isInAttentionQuietHours(attentionAt);
+}
+
 /**
  * Whether completion notifications are suppressed by snooze. A completion that landed
  * during the snooze stays suppressed even when its update is processed after the wake.
@@ -84,7 +98,12 @@ export function createThreadNotificationGate<Key>(
       key: Key,
       prior: ThreadNotificationObservation | undefined,
       next: ThreadNotificationObservation,
-      options: { readonly archived: boolean; readonly quiet: boolean; readonly snoozed: boolean },
+      options: {
+        readonly archived: boolean;
+        readonly quiet: boolean;
+        readonly snoozed: boolean;
+        readonly attentionQuiet?: boolean;
+      },
     ): void {
       // The grace survives updates that keep the wake's completion; anything else cancels it.
       const pending = releases.get(key);
@@ -99,7 +118,7 @@ export function createThreadNotificationGate<Key>(
       const fresh = attend(key, prior, next);
       if (!prior || options.archived) return;
       if (fresh) {
-        notify(key, "input");
+        if (!options.attentionQuiet) notify(key, "input");
         return;
       }
       const at = next.completedAt;
