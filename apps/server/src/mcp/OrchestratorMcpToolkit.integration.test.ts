@@ -705,9 +705,18 @@ describe("orchestrator MCP toolkit", () => {
         expect(
           messageReads.filter((query) => query.includes("$.notification.source.kind")),
         ).toHaveLength(1);
+        // The silent-wake check reads only the candidate run's user messages.
+        expect(
+          messageReads.filter(
+            (query) => !query.includes("$.notification.source.kind") && query.includes("run_id IN"),
+          ),
+        ).toHaveLength(1);
         // The orchestrator's restart-continuation guard still reads its own records.
         expect(
-          messageReads.filter((query) => !query.includes("$.notification.source.kind")),
+          messageReads.filter(
+            (query) =>
+              !query.includes("$.notification.source.kind") && !query.includes("run_id IN"),
+          ),
         ).toHaveLength(1);
         const parentlessRead = yield* invoke(
           "t3_thread_read",

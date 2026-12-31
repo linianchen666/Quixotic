@@ -1764,7 +1764,7 @@ it.effect("stops usage-limit auto-resume after three startup crashes on unsent r
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getRecoveryThreadIds: () => Effect.succeed([threadId]),
           getRuntimeRecoveryProjection: () => Effect.succeed(projection),
-          getMessagesById: () => Effect.succeed([]),
+          getMessagesById: () => Effect.succeed(new Map()),
           getThreadRecords: () =>
             Effect.succeed({ thread: projection.thread, turnItems: [] } as never),
         }),
