@@ -6,6 +6,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as SessionLifecycleEvents from "./orchestration-v2/SessionLifecycleEvents.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -70,6 +71,7 @@ import {
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2SubscribeThreadInput,
   type ApplicationStoredEvent,
   type ProjectEntriesFailure,
   type ProjectFileFailure,
@@ -806,13 +808,6 @@ function readSettingsClient(url: URL) {
   };
 }
 
-function shouldUseBoundedThreadSnapshot(input: {
-  readonly acceptBoundedSnapshot?: boolean;
-  readonly acceptDeferredWork?: boolean;
-}): boolean {
-  return input.acceptBoundedSnapshot === true;
-}
-
 const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
   (projects: ReadonlyArray<OrchestrationProjectShell>) =>
     Effect.flatMap(ProjectEnrichmentService.ProjectEnrichmentService, (projectEnrichment) =>
@@ -841,16 +836,7 @@ const enrichProjectShells = Effect.fn("ws.orchestrationV2.enrichProjectShells")(
 );
 
 export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subscribeThread")(
-  function* (input: {
-    readonly threadId: ThreadId;
-    readonly afterSequence?: number;
-    readonly requestCompletionMarker?: boolean;
-    readonly acceptBoundedSnapshot?: boolean;
-    readonly acceptDeferredWork?: boolean;
-    readonly acceptCompactTurnItems?: boolean;
-    readonly acceptDedupedBodies?: boolean;
-    readonly acceptCompactIds?: boolean;
-  }) {
+  function* (input: OrchestrationV2SubscribeThreadInput) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const dedupeBodies = input.acceptDedupedBodies === true;
     // Replay, snapshot, and live tail share one deduper: it must see every delivered record.
@@ -861,17 +847,6 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     yield* Effect.annotateCurrentSpan({
       "orchestration_v2.thread_id": input.threadId,
     });
-    yield* threadManagement.ensureLegacyTranscript(input.threadId).pipe(
-      Effect.mapError(
-        (cause) =>
-          new OrchestrationV2GetThreadProjectionError({
-            threadId: input.threadId,
-            message: `Failed to hydrate migrated thread ${input.threadId}`,
-            cause,
-          }),
-      ),
-    );
-
     const eventStreamFrom = (afterSequence: number) =>
       threadManagement
         .streamStoredEventsFrom({
@@ -890,6 +865,51 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
               }),
           ),
         );
+
+    const synchronized = (sequence: number) =>
+      Stream.make({ kind: "synchronized" as const, sequence });
+
+    const replayError = (cause: unknown) =>
+      new OrchestrationV2GetThreadProjectionError({
+        threadId: input.threadId,
+        message: `Failed to prepare orchestration V2 thread ${input.threadId} replay`,
+        cause,
+      });
+    const latest = Effect.suspend(() => applicationEvents.latestAgentSequence(input.threadId)).pipe(
+      Effect.mapError(replayError),
+    );
+    const pruneBoundary = Effect.suspend(() => applicationEvents.prunedThroughSequence).pipe(
+      Effect.mapError(replayError),
+    );
+    if (input.eventsOnly) {
+      // An idle thread's last event can predate retention. Start a new listener at the
+      // application cursor so the first later event remains replayable after disconnect.
+      const highWater = yield* applicationEvents.latestApplicationSequence.pipe(
+        Effect.mapError(replayError),
+      );
+      const pruned = yield* pruneBoundary;
+      const sequence = Math.max(highWater, pruned);
+      const cursor = input.afterSequence ?? sequence;
+      if (cursor > sequence || cursor < pruned) {
+        return yield* new OrchestrationV2GetThreadProjectionError({
+          threadId: input.threadId,
+          message: "Thread cursor unavailable. Request a fresh snapshot.",
+        });
+      }
+      // A reconnect must not advance the listener past replay it hasn't received yet.
+      return synchronized(cursor).pipe(Stream.concat(eventStreamFrom(cursor)), withLiveDedupe);
+    }
+
+    yield* threadManagement.ensureLegacyTranscript(input.threadId).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OrchestrationV2GetThreadProjectionError({
+            threadId: input.threadId,
+            message: `Failed to hydrate migrated thread ${input.threadId}`,
+            cause,
+          }),
+      ),
+    );
 
     const loadReplayThrough = (afterSequence: number, throughSequence: number) =>
       applicationEvents
@@ -919,33 +939,26 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           ),
         );
 
-    const completionMarker =
-      input.requestCompletionMarker === true
-        ? Stream.make({ kind: "synchronized" as const })
-        : Stream.empty;
-
     const snapshotThenLive = Effect.fn("ws.orchestrationV2.threadSnapshotThenLive")(function* () {
-      const useBoundedSnapshot = shouldUseBoundedThreadSnapshot(input);
-      const snapshot = yield* (
-        useBoundedSnapshot
-          ? threadManagement.getThreadSnapshotWindow(input.threadId, {
-              rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
-              deferWork: input.acceptDeferredWork === true,
-              userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
-            })
-          : threadManagement.getThreadSnapshot(input.threadId)
-      ).pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestrationV2GetThreadProjectionError({
-              threadId: input.threadId,
-              message: `Failed to load orchestration V2 thread ${input.threadId}`,
-              cause,
-            }),
-        ),
-      );
+      const snapshot = yield* threadManagement
+        .getThreadSnapshotWindow(input.threadId, {
+          rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+          deferWork: input.acceptDeferredWork === true,
+          userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+          preferFull: input.acceptBoundedSnapshot !== true,
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new OrchestrationV2GetThreadProjectionError({
+                threadId: input.threadId,
+                message: `Failed to load orchestration V2 thread ${input.threadId}`,
+                cause,
+              }),
+          ),
+        );
       const { snapshotSequence } = snapshot;
-      const snapshotItem = useBoundedSnapshot
+      const snapshotItem = !snapshot.full
         ? buildBoundedThreadStreamSnapshot({
             ...snapshot,
             compactTurnItems: input.acceptCompactTurnItems === true,
@@ -961,39 +974,24 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
             };
           })();
       return rpcInitialItems([snapshotItem]).pipe(
-        Stream.concat(completionMarker),
+        Stream.concat(
+          input.requestCompletionMarker ? synchronized(snapshotSequence) : Stream.empty,
+        ),
         Stream.concat(eventStreamFrom(snapshotSequence)),
         withLiveDedupe,
       );
     });
 
-    // Subscribe before reading persisted events to retain concurrent publishes; clients dedupe overlap by sequence.
+    // The stored tail catches commits made between this read and the live subscription.
     if (input.afterSequence !== undefined) {
-      const highWater = yield* applicationEvents.latestAgentSequence(input.threadId).pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestrationV2GetThreadProjectionError({
-              threadId: input.threadId,
-              message: `Failed to prepare orchestration V2 thread ${input.threadId} replay`,
-              cause,
-            }),
-        ),
-      );
-      const prunedThrough = yield* applicationEvents.prunedThroughSequence.pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrchestrationV2GetThreadProjectionError({
-              threadId: input.threadId,
-              message: `Failed to prepare orchestration V2 thread ${input.threadId} replay`,
-              cause,
-            }),
-        ),
-      );
-      // An idle thread's cursor sits at its own high-water: nothing was missed, so replay nothing.
-      if (
-        input.afterSequence > highWater ||
-        (input.afterSequence < highWater && input.afterSequence < prunedThrough)
-      ) {
+      const highWater = yield* latest;
+      if (input.afterSequence === highWater) {
+        return synchronized(highWater).pipe(
+          Stream.concat(eventStreamFrom(highWater)),
+          withLiveDedupe,
+        );
+      }
+      if (input.afterSequence > highWater || input.afterSequence < (yield* pruneBoundary)) {
         return yield* snapshotThenLive();
       }
       const stats = yield* applicationEvents
@@ -1036,20 +1034,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       }
       const replayed = yield* loadReplayThrough(input.afterSequence, highWater);
       // Pruning publishes its boundary before deleting, so a pass during the read shows up here.
-      if (
-        input.afterSequence < highWater &&
-        input.afterSequence <
-          (yield* applicationEvents.prunedThroughSequence.pipe(
-            Effect.mapError(
-              (cause) =>
-                new OrchestrationV2GetThreadProjectionError({
-                  threadId: input.threadId,
-                  message: `Failed to prepare orchestration V2 thread ${input.threadId} replay`,
-                  cause,
-                }),
-            ),
-          ))
-      ) {
+      if (input.afterSequence < (yield* pruneBoundary)) {
         return yield* snapshotThenLive();
       }
       // A deleted thread reads as gone: its replay starts at the deletion.
@@ -1067,7 +1052,11 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
         return yield* snapshotThenLive();
       }
       return rpcInitialItems(replay).pipe(
-        Stream.concat(completionMarker),
+        Stream.concat(
+          input.requestCompletionMarker || replay.length === 0
+            ? synchronized(highWater)
+            : Stream.empty,
+        ),
         Stream.concat(eventStreamFrom(highWater)),
         withLiveDedupe,
       );
@@ -1377,6 +1366,7 @@ export const layerWsRpc = (
   Layer.effectContext(
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
+      const sessionLifecycleEvents = yield* SessionLifecycleEvents.SessionLifecycleEvents;
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
@@ -2275,10 +2265,12 @@ export const layerWsRpc = (
           ),
         [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input) =>
           Stream.unwrap(subscribeOrchestrationV2Shell(input)),
+        [ORCHESTRATION_V2_WS_METHODS.subscribeLifecycleEvents]: (input) =>
+          sessionLifecycleEvents.subscribe(input),
         [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input) =>
           Stream.unwrap(
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
-              Effect.andThen(threadViewers.view(input.threadId)),
+              Effect.andThen(input.eventsOnly ? Effect.void : threadViewers.view(input.threadId)),
               Effect.andThen(subscribeOrchestrationV2Thread(input)),
             ),
           ),
@@ -3712,6 +3704,34 @@ export const layerWsRpc = (
     }),
   );
 
+// Choose the framing once per socket. Both decoders feed the same authenticated RPC group.
+const socketSerialization = Layer.succeed(RpcSerialization.RpcSerialization, {
+  ...RpcSerialization.json,
+  makeUnsafe: () => {
+    const native = RpcSerialization.json.makeUnsafe();
+    let parser: RpcSerialization.Parser | undefined;
+    return {
+      decode: (data) => {
+        if (parser) return parser.decode(data);
+        const messages = native.decode(data);
+        const first = messages[0];
+        if (
+          typeof first === "object" &&
+          first !== null &&
+          "jsonrpc" in first &&
+          first.jsonrpc === "2.0"
+        ) {
+          parser = RpcSerialization.jsonRpc().makeUnsafe();
+          return parser.decode(data);
+        }
+        parser = native;
+        return messages;
+      },
+      encode: (response) => (parser ?? native).encode(response),
+    };
+  },
+});
+
 // Default socket-level Defect frames end every pending client request.
 export const WS_RPC_SERVER_OPTIONS = {
   disableTracing: true,
@@ -3783,7 +3803,7 @@ export const layer = Layer.unwrap(
         }).pipe(
           Effect.provide(
             layerWsRpc(session, serverBrowser, reportProfiles, readSettingsClient(url.value)).pipe(
-              Layer.provideMerge(RpcSerialization.layerJson),
+              Layer.provideMerge(socketSerialization),
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),
               Layer.provide(AcpRegistrySessions.layer),

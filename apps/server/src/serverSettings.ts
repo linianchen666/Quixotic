@@ -163,6 +163,7 @@ export function redactServerSettingsForClient(
       );
   return {
     ...shaped,
+    lifecycleWebhook: { ...shaped.lifecycleWebhook, url: "" },
     secretProviders: withoutUnknownSecretProviderConfigs(shaped),
     // Older clients decode only "cliproxy" sources and reject the whole settings payload otherwise.
     usageLimitSources: client.httpUsageLimitSources

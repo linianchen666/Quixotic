@@ -884,6 +884,7 @@ export interface ProjectionStoreV2Shape {
   readonly getThreadSnapshotWindow: (
     threadId: ThreadId,
     options: {
+      readonly preferFull?: boolean;
       readonly rowLimit: number;
       readonly userTurnLimit?: number | undefined;
       readonly deferWork?: boolean | undefined;
@@ -893,6 +894,7 @@ export interface ProjectionStoreV2Shape {
     },
   ) => Effect.Effect<
     {
+      readonly full?: boolean;
       readonly schemaVersion: number;
       readonly snapshotSequence: number;
       readonly projection: OrchestrationV2ThreadProjection;
@@ -8347,6 +8349,33 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
       sql
         .withTransaction(
           Effect.gen(function* () {
+            if (options.preferFull) {
+              // Old listeners expect a full snapshot. Check stored sizes before decoding huge
+              // transcripts, including history inherited from a fork.
+              const [size] = yield* sql<{ rows: number; bytes: number }>`
+                WITH RECURSIVE sources(id) AS (
+                  SELECT ${threadId} UNION
+                  SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
+                  FROM orchestration_v2_projection_threads t JOIN sources ON t.thread_id = sources.id
+                  WHERE json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
+                )
+                SELECT COUNT(*) AS rows, COALESCE(SUM(bytes), 0) AS bytes FROM (
+                  SELECT octet_length(payload_json) AS bytes FROM orchestration_v2_projection_turn_items
+                  WHERE thread_id IN sources
+                  UNION ALL
+                  SELECT octet_length(payload_json) FROM orchestration_v2_projection_messages
+                  WHERE thread_id IN sources
+                  LIMIT ${THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT}
+                )
+              `;
+              if (
+                size &&
+                size.rows < THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT &&
+                size.bytes <= THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes
+              ) {
+                return { ...(yield* getThreadSnapshot(threadId)), full: true };
+              }
+            }
             const historyAnchor =
               options.anchorItemId === undefined
                 ? undefined

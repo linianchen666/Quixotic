@@ -78,6 +78,7 @@ import {
   EnvironmentSpeechTranscriptionResult,
 } from "./speech.ts";
 import { PeerLinkClientPairingCredential, PeerLinkClientPairingRequest } from "./peerLink.ts";
+import { LifecycleWebhookConfigResponse, LifecycleWebhookUpdateInput } from "./lifecycleEvents.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
   OrchestrationV2ShellHttpSnapshot,
@@ -1200,7 +1201,7 @@ class EnvironmentSavedSecretsHttpApi extends HttpApiGroup.make("savedSecrets")
   )
   .middleware(EnvironmentAuthenticatedAuth) {}
 
-const webMcpConnectorEndpoint = {
+const adminSettingsEndpoint = {
   headers: OptionalBearerHeaders,
   error: [
     EnvironmentHttpForbiddenError,
@@ -1210,23 +1211,37 @@ const webMcpConnectorEndpoint = {
   ],
 };
 
+class EnvironmentLifecycleWebhookHttpApi extends HttpApiGroup.make("lifecycleWebhook")
+  .add(
+    HttpApiEndpoint.get("get", "/api/orchestration/lifecycle-webhook", {
+      ...adminSettingsEndpoint,
+      success: LifecycleWebhookConfigResponse,
+    }),
+    HttpApiEndpoint.patch("update", "/api/orchestration/lifecycle-webhook", {
+      ...adminSettingsEndpoint,
+      payload: LifecycleWebhookUpdateInput,
+      success: LifecycleWebhookConfigResponse,
+    }),
+  )
+  .middleware(EnvironmentAuthenticatedAuth) {}
+
 class EnvironmentWebMcpConnectorHttpApi extends HttpApiGroup.make("webMcpConnector")
   .add(
     HttpApiEndpoint.get("get", "/api/web-mcp-connector", {
-      ...webMcpConnectorEndpoint,
+      ...adminSettingsEndpoint,
       success: WebMcpConnectorState,
     }),
     HttpApiEndpoint.patch("update", "/api/web-mcp-connector", {
-      ...webMcpConnectorEndpoint,
+      ...adminSettingsEndpoint,
       payload: UpdateWebMcpConnectorInput,
       success: WebMcpConnectorState,
     }),
     HttpApiEndpoint.post("rotateToken", "/api/web-mcp-connector/rotate-token", {
-      ...webMcpConnectorEndpoint,
+      ...adminSettingsEndpoint,
       success: WebMcpConnectorState,
     }),
     HttpApiEndpoint.delete("clearAudit", "/api/web-mcp-connector/audit", {
-      ...webMcpConnectorEndpoint,
+      ...adminSettingsEndpoint,
       success: Schema.Struct({ cleared: Schema.Literal(true) }),
     }),
   )
@@ -1245,4 +1260,5 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentWebhooksHttpApi)
   .add(EnvironmentPeerLinkHttpApi)
   .add(EnvironmentSavedSecretsHttpApi)
+  .add(EnvironmentLifecycleWebhookHttpApi)
   .add(EnvironmentWebMcpConnectorHttpApi) {}

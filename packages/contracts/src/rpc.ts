@@ -278,6 +278,11 @@ import {
   RelayClientStatusSchema,
 } from "./relayClient.ts";
 import {
+  OrchestrationLifecycleStreamItem,
+  OrchestrationV2LifecycleEventsError,
+  OrchestrationV2SubscribeLifecycleEventsInput,
+} from "./lifecycleEvents.ts";
+import {
   ORCHESTRATION_V2_WS_METHODS,
   OrchestrationGetWorkflowScriptError,
   OrchestrationV2GetNativeChildWorkError,
@@ -2286,6 +2291,16 @@ const WsOrchestrationV2SubscribeThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS
   stream: true,
 });
 
+const WsOrchestrationV2SubscribeLifecycleEventsRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.subscribeLifecycleEvents,
+  {
+    payload: OrchestrationV2SubscribeLifecycleEventsInput,
+    success: OrchestrationLifecycleStreamItem,
+    error: Schema.Union([OrchestrationV2LifecycleEventsError, EnvironmentAuthorizationError]),
+    stream: true,
+  },
+);
+
 const WsOrchestrationV2SubscribeCommandOutputRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.subscribeCommandOutput,
   {
@@ -2756,6 +2771,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2LaunchThreadRpc,
   WsOrchestrationV2SubscribeShellRpc,
   WsOrchestrationV2SubscribeThreadRpc,
+  WsOrchestrationV2SubscribeLifecycleEventsRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
 ).middleware(RpcScopeAuthorization);

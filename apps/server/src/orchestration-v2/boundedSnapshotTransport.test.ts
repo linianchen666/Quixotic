@@ -447,6 +447,29 @@ function itemIds(projection: OrchestrationV2ThreadProjection): string[] {
 }
 
 it.layer(TestLayer)("compact bounded snapshot transport", (it) => {
+  it.effect(
+    "WS: a legacy subscriber gets a bounded snapshot when stored history exceeds the budget",
+    () =>
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const threadId = ThreadId.make("thread:large-legacy");
+        const at = yield* DateTime.now;
+        yield* projections.apply(threadCreated(threadId, at));
+        const tool = itemUpdated(threadId, null, "command", 1, at);
+        if (tool.type !== "turn-item.updated" || tool.payload.type !== "command_execution") {
+          throw new Error("Expected a command");
+        }
+        yield* projections.apply({
+          ...tool,
+          payload: { ...tool.payload, output: "x".repeat(2 * 1024 * 1024) },
+        });
+        const legacy = yield* firstSnapshot({ threadId });
+        const bounded = yield* firstSnapshot({ threadId, acceptBoundedSnapshot: true });
+        assert.isDefined(legacy.decoded.hasMoreHistory);
+        assert.deepStrictEqual(legacy.decoded, bounded.decoded);
+      }),
+  );
+
   describe.each([
     ["fork", FORK],
     ["long run with a retained interrupt request", LONG],

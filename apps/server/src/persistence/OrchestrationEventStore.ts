@@ -29,6 +29,7 @@ import * as Stream from "effect/Stream";
 import { replayAndBufferProjectedLiveEvents } from "../orchestration-v2/LiveStreamBudget.ts";
 
 import {
+  PersistenceSqlError,
   toPersistenceDecodeError,
   toPersistenceSqlError,
   type OrchestrationEventStoreError,
@@ -117,6 +118,8 @@ export class OrchestrationEventStore extends Context.Service<
       readonly afterSequence?: number;
     }) => Stream.Stream<ApplicationStoredEvent, OrchestrationEventStoreError>;
     readonly streamProjectedApplicationEvents: <A extends { readonly sequence: number }>(input: {
+      readonly requireRetainedHistory?: boolean;
+      readonly agentEventTypes?: ReadonlyArray<OrchestrationV2DomainEvent["type"]> | undefined;
       readonly afterSequence?: number;
       readonly project: (event: ApplicationStoredEvent) => A;
       readonly filter?: (event: ApplicationStoredEvent) => boolean;
@@ -404,6 +407,7 @@ const makeEventStore = Effect.gen(function* () {
     );
 
   const readApplicationRows = (input: {
+    readonly agentEventTypes?: ReadonlyArray<OrchestrationV2DomainEvent["type"]> | undefined;
     readonly afterSequence: number;
     readonly throughSequence?: number;
     readonly threadId?: ThreadId;
@@ -446,6 +450,9 @@ const makeEventStore = Effect.gen(function* () {
           }
         )
         AND ${sql.and([
+          ...(input.agentEventTypes === undefined
+            ? []
+            : [sql.in("event_type", input.agentEventTypes)]),
           ...(input.threadId === undefined ? [] : [sql`stream_id = ${input.threadId}`]),
           ...(input.commandId === undefined ? [] : [sql`command_id = ${input.commandId}`]),
           ...(input.eventType === undefined ? [] : [sql`event_type = ${input.eventType}`]),
@@ -703,8 +710,21 @@ const makeEventStore = Effect.gen(function* () {
     Effect.mapError(toPersistenceSqlError("OrchestrationEventStore.prunedThroughSequence:query")),
   );
 
+  // Maintenance publishes its boundary before removing rows. Check after each read,
+  // including an empty final page, before a consumer can advance over a gap.
+  const checkReplayPage = Effect.fnUntraced(function* (afterSequence: number) {
+    if (afterSequence < (yield* prunedThroughSequence)) {
+      return yield* new PersistenceSqlError({
+        operation: "OrchestrationEventStore.readApplicationEvents",
+        detail: "Event history was pruned during replay.",
+      });
+    }
+  });
+
   // Advance over raw rows so even a full page of unknown types cannot end replay early.
   const catchUpApplicationEvents = (input: {
+    readonly requireRetainedHistory?: boolean;
+    readonly agentEventTypes?: ReadonlyArray<OrchestrationV2DomainEvent["type"]> | undefined;
     readonly afterSequence: number;
     readonly throughSequence: number;
     readonly skipUnknownEventTypes?: boolean;
@@ -712,12 +732,14 @@ const makeEventStore = Effect.gen(function* () {
     Stream.paginate(input.afterSequence, (afterSequence) =>
       readApplicationRows({
         afterSequence,
+        agentEventTypes: input.agentEventTypes,
         throughSequence: input.throughSequence,
         limit: READ_PAGE_SIZE,
       }).pipe(
         Effect.mapError(
           toPersistenceSqlError("OrchestrationEventStore.readApplicationEvents:query"),
         ),
+        input.requireRetainedHistory ? Effect.tap(() => checkReplayPage(afterSequence)) : identity,
         Effect.map((rows) => {
           const last = rows.at(-1);
           return [
@@ -756,9 +778,14 @@ const makeEventStore = Effect.gen(function* () {
         latestSequence: latestApplicationSequence,
         afterSequence: input.afterSequence ?? 0,
         project: input.project,
-        ...(input.filter === undefined ? {} : { filter: input.filter }),
+        filter: (row) =>
+          (!input.agentEventTypes ||
+            ("event" in row && input.agentEventTypes.includes(row.event.type))) &&
+          (input.filter?.(row) ?? true),
         replay: (throughSequence) =>
           catchUpApplicationEvents({
+            requireRetainedHistory: input.requireRetainedHistory === true,
+            agentEventTypes: input.agentEventTypes,
             afterSequence: input?.afterSequence ?? 0,
             throughSequence,
           }),

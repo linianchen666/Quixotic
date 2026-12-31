@@ -43,7 +43,7 @@ const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 
-it("drops theme defaults from a client's settings patch", () => {
+it("drops theme defaults and the lifecycle webhook from a client's settings patch", () => {
   expect(
     decodeClientServerSettingsPatch({
       newWorktreesStartFromOrigin: false,
@@ -51,6 +51,7 @@ it("drops theme defaults from a client's settings patch", () => {
       defaultThemeSetAt: "2026-11-13T00:00:00.000Z",
       defaultAppearance: "dark",
       defaultAppearanceSetAt: "2026-11-13T00:00:00.000Z",
+      lifecycleWebhook: { enabled: true, url: "https://receiver.example", secret: "injected" },
     }),
   ).toEqual({ newWorktreesStartFromOrigin: false });
 });

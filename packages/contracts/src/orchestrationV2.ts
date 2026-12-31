@@ -4136,6 +4136,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   launchThread: "orchestration.launchThread",
   subscribeShell: "orchestration.subscribeShell",
   subscribeThread: "orchestration.subscribeThread",
+  subscribeLifecycleEvents: "orchestration.subscribeLifecycleEvents",
   subscribeCommandOutput: "orchestration.subscribeCommandOutput",
   subscribePromptSuggestion: "orchestration.subscribePromptSuggestion",
 } as const;
@@ -4359,6 +4360,10 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   /** The client restores `*Omitted` bodies from records it already holds. */
   acceptDedupedBodies: Schema.optionalKey(Schema.Boolean),
   acceptCompactIds: Schema.optionalKey(Schema.Boolean),
+  /** Skips loading the full projection snapshot and emits an immediate synchronized frame + live/replay events. */
+  eventsOnly: Schema.optionalKey(Schema.Boolean),
+  /** Auto-acknowledges outgoing stream chunks for lightweight external WebSocket listeners. */
+  autoAck: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 
@@ -4466,6 +4471,7 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
   Schema.Union([
     Schema.Struct({
       kind: Schema.Literal("synchronized"),
+      sequence: Schema.optionalKey(NonNegativeInt),
     }),
     Schema.Struct({
       kind: Schema.Literal("snapshot"),

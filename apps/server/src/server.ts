@@ -234,7 +234,12 @@ import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections } from "./startupAccess.ts";
+import * as SessionLifecycleEvents from "./orchestration-v2/SessionLifecycleEvents.ts";
+import * as LifecycleWebhookConfig from "./orchestration-v2/LifecycleWebhookConfig.ts";
+import * as LifecycleWebhookHttp from "./orchestration-v2/LifecycleWebhookHttp.ts";
+import * as LifecycleWebhookWorker from "./orchestration-v2/LifecycleWebhookWorker.ts";
 import * as OrchestrationHttp from "./orchestration-v2/http.ts";
+import * as LifecycleEventsHttp from "./orchestration-v2/lifecycleEventsHttp.ts";
 import * as ProjectHttp from "./project/http.ts";
 import * as NetService from "@t3tools/shared/Net";
 import * as RelayClient from "@t3tools/shared/relayClient";
@@ -716,6 +721,7 @@ const layerServerRestart = Layer.effect(
 );
 
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
+  SessionLifecycleEvents.layer,
   AgentAwarenessRelay.layer,
   ProviderHostPathWatcher.layer.pipe(Layer.provide(layerDesktopTelemetryReceiver)),
   HeldHooksWaker.layer,
@@ -878,6 +884,7 @@ const layerCommandReadiness = HttpRouter.middleware(
 );
 
 const layerMakeRoutes = Layer.mergeAll(
+  LifecycleWebhookWorker.layer,
   Layer.mergeAll(
     HttpApiBuilder.layer(EnvironmentHttpApi).pipe(
       Layer.provide(AuthHttp.layer),
@@ -889,6 +896,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(PeerClientPairingHttp.layer.pipe(Layer.provide(PeerClientPairing.layerIssuer))),
       Layer.provide(CloudHttp.layer),
       Layer.provide(OrchestrationHttp.layer),
+      Layer.provide(LifecycleWebhookHttp.layer),
       Layer.provide(PullRequestHttp.layer),
       Layer.provide(ProjectHttp.layer),
       Layer.provide(speechHttpApiLayer),
@@ -905,6 +913,7 @@ const layerMakeRoutes = Layer.mergeAll(
     Plugins.httpLayer,
     GuestHttp.layer,
     LinkThreadHttp.layer,
+    LifecycleEventsHttp.layer,
     DeviceHubProxy.layer,
     ServerBrowserStream.routeLayer,
     PreviewTunnel.routeLayer,
@@ -925,6 +934,7 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
   ),
+  Layer.provide(LifecycleWebhookConfig.layer),
   // delegate_task to a linked environment, from /mcp and the follower above.
   Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.

@@ -14,6 +14,7 @@ export const browserApiCorsAllowedHeaders = [
   "traceparent",
   "content-type",
   "dpop",
+  "last-event-id",
   ORCHESTRATION_PROTOCOL_HEADER,
 ] as const;
 

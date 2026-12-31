@@ -23,6 +23,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   EnvironmentId,
   EventId,
+  ProviderSessionId,
   GitCommandError,
   GitManagerError,
   VcsProcessSpawnError,
@@ -183,6 +184,7 @@ import * as ServerSettings from "./serverSettings.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 
 import * as EventStore from "./orchestration-v2/EventStore.ts";
+import * as SessionLifecycleEvents from "./orchestration-v2/SessionLifecycleEvents.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
@@ -314,6 +316,74 @@ const ReplayTestLayer = OrchestrationEventStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
 );
 
+it.effect("events-only thread listeners get a cursor without loading the transcript", () =>
+  Effect.gen(function* () {
+    const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+    const threadId = ThreadId.make("thread:events-only");
+    const subscribe = (afterSequence?: number) =>
+      subscribeOrchestrationV2Thread({
+        threadId,
+        eventsOnly: true,
+        ...(afterSequence === undefined ? {} : { afterSequence }),
+      }).pipe(
+        Effect.flatMap(Stream.runCollect),
+        Effect.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            streamStoredEventsFrom: (input) => store.readAgentEvents(input).pipe(Stream.orDie),
+          }),
+        ),
+      );
+    const now = yield* DateTime.now;
+    const [row] = yield* store.appendAgentEvents({
+      events: [
+        {
+          type: "provider-session.detached",
+          id: EventId.make("event:events-only"),
+          occurredAt: now,
+          threadId,
+          payload: {
+            providerSessionId: ProviderSessionId.make("session:events-only"),
+            detachedAt: now,
+          },
+        },
+      ],
+    });
+    assert.deepEqual(yield* subscribe(), [{ kind: "synchronized", sequence: row!.sequence }]);
+    const replay = yield* subscribe(0);
+    assert.deepEqual(
+      replay.map((item) => item.kind),
+      ["synchronized", "event"],
+    );
+    assert.deepEqual(replay[0], { kind: "synchronized", sequence: 0 });
+    assert.deepEqual(replay[1], { kind: "event", sequence: row!.sequence, event: row!.event });
+
+    const sql = yield* SqlClient.SqlClient;
+    const [other] = yield* store.appendAgentEvents({
+      events: [
+        {
+          ...row!.event,
+          id: EventId.make("event:other"),
+          threadId: ThreadId.make("thread:other"),
+        },
+      ],
+    });
+    const boundary = other!.sequence;
+    yield* sql`INSERT INTO orchestration_v2_projection_metadata
+      (projection_name, schema_version, last_sequence, updated_at)
+      VALUES (${OrchestrationEventStore.EVENT_LOG_PRUNED_THROUGH}, 2, ${boundary}, ${DateTime.formatIso(now)})`;
+    assert.deepEqual(yield* subscribe(), [{ kind: "synchronized", sequence: boundary }]);
+    assert.isTrue(yield* Effect.isFailure(subscribe(0)));
+    assert.isTrue(yield* Effect.isFailure(subscribe(boundary + 1)));
+    const [next] = yield* store.appendAgentEvents({
+      events: [{ ...row!.event, id: EventId.make("event:resumed") }],
+    });
+    assert.deepEqual(yield* subscribe(boundary), [
+      { kind: "synchronized", sequence: boundary },
+      { kind: "event", sequence: next!.sequence, event: next!.event },
+    ]);
+  }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
+);
+
 const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
   Effect.gen(function* () {
     const store = yield* OrchestrationEventStore.OrchestrationEventStore;
@@ -419,7 +489,9 @@ const resumeSkipsUnknownTypes = (scope: "thread" | "shell") =>
     );
     assert.deepEqual(
       items.flatMap((item) => (item.sequence === undefined ? [] : [item.sequence])),
-      [after!.sequence, liveSequence],
+      scope === "thread"
+        ? [after!.sequence, highWater!.sequence, liveSequence]
+        : [after!.sequence, liveSequence],
     );
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer));
 
@@ -702,7 +774,9 @@ it.effect("shares each live event item across subscribers and dedupes bodies per
           streamStoredEventsFrom: () => Stream.fromIterable(live),
         } as unknown as ThreadManagement.ThreadManagementService["Service"]),
       );
-    const [deduped, first, second] = yield* Effect.forEach([true, false, false], subscribe);
+    const [deduped, first, second] = yield* Effect.forEach([true, false, false], (flag) =>
+      subscribe(flag).pipe(Effect.map((items) => items.filter((item) => item.kind === "event"))),
+    );
 
     assert.lengthOf(first!, live.length);
     first!.forEach((item, index) => {
@@ -863,6 +937,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ModelManifest.ModelManifest)({}),
   Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
   Layer.mock(Orchestrator.OrchestratorV2)({}),
+  Layer.mock(SessionLifecycleEvents.SessionLifecycleEvents)({}),
   Layer.mock(OtlpEndpointCheck.OtlpEndpointCheck)({}),
   Layer.mock(PairingGrantStore.PairingGrantStore)({}),
   Layer.mock(PeerLinks.PeerLinks)({}),
@@ -2458,7 +2533,7 @@ it.effect.each([
       const exit = yield* subscription.pipe(
         Effect.provideService(ThreadManagement.ThreadManagementService, {
           ensureLegacyTranscript: () => Effect.void,
-          getThreadSnapshot: () => Effect.die("snapshot"),
+          getThreadSnapshotWindow: () => Effect.die("snapshot"),
           listActiveShellIndex: () => Effect.die("snapshot"),
           readShellSnapshot: () => Effect.die("snapshot"),
           listActiveSubagentThreadIds: () => Effect.die("replay"),
@@ -2584,7 +2659,7 @@ it.effect.each(["thread", "shell"] as const)(
         Effect.provideService(Statement.CurrentTransformer, gateReplayRead),
         Effect.provideService(ThreadManagement.ThreadManagementService, {
           ensureLegacyTranscript: () => Effect.void,
-          getThreadSnapshot: () => Effect.die("snapshot"),
+          getThreadSnapshotWindow: () => Effect.die("snapshot"),
           listActiveShellIndex: () => Effect.die("snapshot"),
           readShellSnapshot: () => Effect.die("snapshot"),
           listActiveSubagentThreadIds: () => Effect.succeed([]),
@@ -2621,7 +2696,7 @@ it.effect.each(["thread", "shell"] as const)(
 // a snapshot. The shell cases are a client that just loaded the HTTP snapshot of a pruned
 // database: it gets the marker, and the project identities only when it does not name them.
 it.effect.each([
-  { scope: "thread", knowsIdentities: false, isRepository: true, kinds: [] },
+  { scope: "thread", knowsIdentities: false, isRepository: true, kinds: ["synchronized"] },
   {
     scope: "shell",
     knowsIdentities: false,
@@ -2682,7 +2757,13 @@ it.effect.each([
           return yield* subscribeOrchestrationV2Thread({
             threadId,
             afterSequence: last!.sequence,
-          }).pipe(Effect.as([]));
+          }).pipe(
+            Effect.flatMap(Stream.runCollect),
+            Effect.map((items) => {
+              assert.deepEqual(items, [{ kind: "synchronized", sequence: last!.sequence }]);
+              return items.map((item) => item.kind);
+            }),
+          );
         }
         const stream = yield* subscribeOrchestrationV2Shell({
           afterSequence: last!.sequence,
@@ -2704,7 +2785,7 @@ it.effect.each([
       const exit = yield* subscription.pipe(
         Effect.provideService(ThreadManagement.ThreadManagementService, {
           ensureLegacyTranscript: () => Effect.void,
-          getThreadSnapshot: () => Effect.die("snapshot"),
+          getThreadSnapshotWindow: () => Effect.die("snapshot"),
           listActiveShellIndex: () => Effect.die("snapshot"),
           readShellSnapshot: () => Effect.die("snapshot"),
           listActiveSubagentThreadIds: () => Effect.succeed([]),

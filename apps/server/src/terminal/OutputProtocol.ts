@@ -67,7 +67,28 @@ const chunkSize = (values: ReadonlyArray<unknown>) =>
 
 interface Window {
   readonly bytes: boolean;
+  readonly autoAck: boolean;
   readonly sizes: number[];
+}
+
+function shouldAutoAckRequest({
+  tag,
+  payload,
+}: {
+  readonly tag: string;
+  readonly payload: unknown;
+}) {
+  if (tag === ORCHESTRATION_V2_WS_METHODS.subscribeLifecycleEvents) return true;
+  if (
+    tag !== ORCHESTRATION_V2_WS_METHODS.subscribeThread ||
+    !payload ||
+    typeof payload !== "object"
+  ) {
+    return false;
+  }
+  return "autoAck" in payload
+    ? payload.autoAck === true
+    : "eventsOnly" in payload && payload.eventsOnly === true;
 }
 
 export function withOutputWindow(
@@ -82,12 +103,13 @@ export function withOutputWindow(
     clientId: number,
     requestId: string,
     bytes: boolean,
+    autoAck: boolean,
   ) {
     const connected = yield* protocol.clientIds;
     for (const id of clients.keys()) if (!connected.has(id)) clients.delete(id);
     let windows = clients.get(clientId);
     if (!windows) clients.set(clientId, (windows = new Map()));
-    if (!windows.has(requestId)) windows.set(requestId, { bytes, sizes: [] });
+    if (!windows.has(requestId)) windows.set(requestId, { bytes, autoAck, sizes: [] });
   });
   return {
     ...protocol,
@@ -97,14 +119,16 @@ export function withOutputWindow(
         Effect.suspend(() => {
           if (message._tag === "Request") {
             const bytes = BYTE_WINDOWED_STREAMS.has(message.tag);
-            if (bytes || COUNT_WINDOWED_STREAMS.has(message.tag)) {
-              return openWindow(clientId, String(message.id), bytes).pipe(
+            const autoAck = shouldAutoAckRequest(message);
+            if (bytes || autoAck || COUNT_WINDOWED_STREAMS.has(message.tag)) {
+              return openWindow(clientId, String(message.id), bytes, autoAck).pipe(
                 Effect.andThen(write(clientId, message)),
               );
             }
           } else if (message._tag === "Ack") {
             const window = windowFor(clientId, String(message.requestId));
             if (window) {
+              if (window.autoAck) return Effect.void;
               const wasFull = isFull(window.sizes);
               window.sizes.shift();
               if (!wasFull || isFull(window.sizes)) return Effect.void;
@@ -122,8 +146,8 @@ export function withOutputWindow(
         } else if (response._tag === "Chunk") {
           const window = windowFor(clientId, String(response.requestId));
           if (window) {
-            window.sizes.push(window.bytes ? chunkSize(response.values) : 0);
-            if (!isFull(window.sizes)) {
+            if (!window.autoAck) window.sizes.push(window.bytes ? chunkSize(response.values) : 0);
+            if (window.autoAck || !isFull(window.sizes)) {
               return send.pipe(
                 Effect.andThen(() =>
                   receive(clientId, {
