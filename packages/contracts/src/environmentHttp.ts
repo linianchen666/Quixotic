@@ -1211,6 +1211,26 @@ const adminSettingsEndpoint = {
   ],
 };
 
+const watchdogEndpoint = {
+  ...adminSettingsEndpoint,
+  params: EnvironmentOrchestrationThreadSnapshotParams,
+  success: Schema.Struct({
+    enabled: Schema.Boolean,
+    attempt: Schema.Number,
+    nextAttemptAt: Schema.NullOr(Schema.Number),
+  }),
+};
+
+class EnvironmentWatchdogHttpApi extends HttpApiGroup.make("sessionWatchdog")
+  .add(
+    HttpApiEndpoint.get("get", "/api/orchestration/threads/:threadId/watchdog", watchdogEndpoint),
+    HttpApiEndpoint.patch("update", "/api/orchestration/threads/:threadId/watchdog", {
+      ...watchdogEndpoint,
+      payload: Schema.Struct({ enabled: Schema.Boolean }),
+    }),
+  )
+  .middleware(EnvironmentAuthenticatedAuth) {}
+
 class EnvironmentLifecycleWebhookHttpApi extends HttpApiGroup.make("lifecycleWebhook")
   .add(
     HttpApiEndpoint.get("get", "/api/orchestration/lifecycle-webhook", {
@@ -1260,5 +1280,6 @@ export class EnvironmentHttpApi extends HttpApi.make("environment")
   .add(EnvironmentWebhooksHttpApi)
   .add(EnvironmentPeerLinkHttpApi)
   .add(EnvironmentSavedSecretsHttpApi)
+  .add(EnvironmentWatchdogHttpApi)
   .add(EnvironmentLifecycleWebhookHttpApi)
   .add(EnvironmentWebMcpConnectorHttpApi) {}

@@ -175,6 +175,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import { withCommandMetrics } from "../observability/Metrics.ts";
 import type { OrchestrationEffectRequestV2, PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { WatchdogSource, watchdogSourceRun, watchdogWindow } from "./SessionWatchdogGuard.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import {
   DispatchModeLimit,
@@ -7353,6 +7354,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
   ) {
+    const watchdogSource = yield* WatchdogSource;
+    const watchdog = watchdogSource?.commandId === command.commandId ? watchdogSource : undefined;
     // A compacted thread reads every run, but attempts, nodes, messages, provider turns and prompts
     // only for its recent runs and the runs this command names. An idle compaction reads in full:
     // its busy check below looks for a delegated result's message under any old run.
@@ -7362,6 +7365,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.idleCompaction === undefined
         ? {
             keepRunIds: [
+              watchdog?.runId,
               command.manualContinuationOfRunId,
               command.restartContinuationOfRunId,
               command.usageLimitContinuationOfRunId,
@@ -7422,6 +7426,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (command.modelSelection ?? projection.thread.modelSelection).instanceId
     ) {
       projection = yield* getProjectionWithPendingEvents(command.threadId, events);
+    }
+    // The user can take over while a checkpoint is being captured. Recheck under the
+    // thread command lock, after queue release and before planning a provider turn.
+    if (watchdog) {
+      const shell = threadShellFromProjection(projection);
+      const latest = watchdogSourceRun(shell, projection);
+      const earliest = watchdogWindow(shell);
+      if (
+        latest?.id !== watchdog.runId ||
+        shell.worktreePath !== watchdog.worktreePath ||
+        projection.thread.deletedAt !== null ||
+        earliest === null ||
+        earliest > DateTime.toEpochMillis(yield* DateTime.now) ||
+        projection.runtimeRequests.some((request) => request.status === "pending") ||
+        (yield* stopReachedRun(command, command.threadId, watchdog.runId))
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The failed run is no longer eligible for automatic continuation.",
+        });
+      }
     }
     if (command.manualContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
@@ -7774,6 +7800,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A result is asked of one whole turn, so a send that declares one never joins a running turn.
     // A run that continues one cut short still owes that run's result.
     const continuedRunId =
+      watchdog?.runId ??
       command.restartContinuationOfRunId ??
       command.usageLimitContinuationOfRunId ??
       command.manualContinuationOfRunId;
@@ -16766,8 +16793,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       Effect.catch((cause) =>
         Effect.gen(function* () {
-          // Refusals depend on modes the user can change; a recorded rejection would block the retry.
+          // Modes and watchdog preconditions can change. A recorded rejection would block a retry.
           if (
+            (yield* WatchdogSource)?.commandId === command.commandId ||
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
             cause._tag === "OrchestratorRuntimeModeAboveCeilingError"
           ) {

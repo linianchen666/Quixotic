@@ -235,6 +235,9 @@ import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections } from "./startupAccess.ts";
 import * as SessionLifecycleEvents from "./orchestration-v2/SessionLifecycleEvents.ts";
+import * as SessionWatchdog from "./orchestration-v2/SessionWatchdog.ts";
+import * as SessionWatchdogHttp from "./orchestration-v2/SessionWatchdogHttp.ts";
+import * as WatchdogScheduler from "./scheduling/Scheduler.ts";
 import * as LifecycleWebhookConfig from "./orchestration-v2/LifecycleWebhookConfig.ts";
 import * as LifecycleWebhookHttp from "./orchestration-v2/LifecycleWebhookHttp.ts";
 import * as LifecycleWebhookWorker from "./orchestration-v2/LifecycleWebhookWorker.ts";
@@ -897,6 +900,7 @@ const layerMakeRoutes = Layer.mergeAll(
       Layer.provide(CloudHttp.layer),
       Layer.provide(OrchestrationHttp.layer),
       Layer.provide(LifecycleWebhookHttp.layer),
+      Layer.provide(SessionWatchdogHttp.layer),
       Layer.provide(PullRequestHttp.layer),
       Layer.provide(ProjectHttp.layer),
       Layer.provide(speechHttpApiLayer),
@@ -934,7 +938,12 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(
     PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
   ),
-  Layer.provide(LifecycleWebhookConfig.layer),
+  Layer.provide(
+    Layer.merge(
+      LifecycleWebhookConfig.layer,
+      SessionWatchdog.layer.pipe(Layer.provide(WatchdogScheduler.layer)),
+    ),
+  ),
   // delegate_task to a linked environment, from /mcp and the follower above.
   Layer.provide(RemoteDelegation.layer.pipe(Layer.provide(ProjectionStoreV2.layer))),
   // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
