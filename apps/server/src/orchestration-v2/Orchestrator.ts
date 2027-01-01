@@ -7432,7 +7432,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (watchdog) {
       const shell = threadShellFromProjection(projection);
       const latest = watchdogSourceRun(shell, projection);
-      const earliest = watchdogWindow(shell);
+      const earliest = watchdogWindow(shell, watchdog.mode ?? "auto");
       if (
         latest?.id !== watchdog.runId ||
         shell.worktreePath !== watchdog.worktreePath ||
@@ -7445,7 +7445,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: "The failed run is no longer eligible for automatic continuation.",
+          cause:
+            watchdog.mode === "manual"
+              ? "The failed run is no longer eligible for continuation."
+              : "The failed run is no longer eligible for automatic continuation.",
         });
       }
     }

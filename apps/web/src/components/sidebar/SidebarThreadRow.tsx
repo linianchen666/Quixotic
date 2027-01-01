@@ -51,6 +51,7 @@ import {
   FolderGit2Icon,
   GitBranchIcon,
   MessageCircleQuestionIcon,
+  MoonIcon,
   PinIcon,
   PinOffIcon,
   ShieldQuestionIcon,
@@ -97,6 +98,7 @@ import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import {
   animateSidebarLayoutChanges,
   hasUnseenCompletion,
+  isThreadHibernated,
   resolveSidebarRowAccessibility,
   type SidebarDropVerb,
   resolveSidebarRowStatus,
@@ -407,6 +409,12 @@ function SidebarThreadTooltip({
             </div>
           </div>
         ) : null}
+        {isThreadHibernated(thread) ? (
+          <div className="flex min-w-0 items-center gap-2">
+            <MoonIcon aria-hidden className="size-3 shrink-0 stroke-muted-foreground" />
+            <div className="min-w-0 truncate text-foreground/75">{gt("Session hibernated")}</div>
+          </div>
+        ) : null}
         {thread.runtime?.lastError ? (
           <div
             className={cn(
@@ -597,6 +605,7 @@ const TOP_STATUS_ICONS = {
   failed: CircleAlertIcon,
   done: CircleCheckIcon,
   woke: AlarmClockIcon,
+  hibernated: MoonIcon,
 } as const;
 
 function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: string }) {
@@ -805,6 +814,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
 
   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
   const status = resolveSidebarRowStatus({ ...thread, lastVisitedAt });
+  const isHibernated = isThreadHibernated(thread);
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
   const wokeAtDate = props.wokeAt === null ? null : parseTimestampDate(props.wokeAt);
   const isWoke =
@@ -878,7 +888,15 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                           icon: "done" as const,
                           className: "text-success-foreground",
                         }
-                      : null;
+                      : isHibernated
+                        ? {
+                            label: gt("Hibernated", {
+                              $context: "thread status: provider session hibernated",
+                            }),
+                            icon: "hibernated" as const,
+                            className: "text-muted-foreground",
+                          }
+                        : null;
   const isWokeStatus = topStatus?.icon === "woke";
 
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
@@ -1337,6 +1355,24 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
   if (variant !== "card") {
     const multiline = variant === "folder-multiline";
     const inFolder = variant === "folder" || multiline;
+    const slimHibernatedIndicator =
+      !inFolder && topStatus?.icon === "hibernated" ? (
+        <SharedTooltipTrigger
+          render={
+            <span
+              role="img"
+              aria-label={gt("Hibernated", {
+                $context: "thread status: provider session hibernated",
+              })}
+              data-testid={`sidebar-hibernated-indicator-${thread.id}`}
+              className="inline-flex shrink-0 items-center text-muted-foreground"
+            />
+          }
+          label={gt("Session hibernated")}
+        >
+          <MoonIcon aria-hidden className="size-3 shrink-0" />
+        </SharedTooltipTrigger>
+      ) : null;
     return (
       <li
         data-thread-item={threadKey}
@@ -1398,6 +1434,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
             {draftIndicator}
             {title}
             {multiline ? titleLineIcons : null}
+            {slimHibernatedIndicator}
             {pinIndicator}
             {multiline ? null : terminalStatusIcon}
             {multiline ? null : issueBadge}
@@ -1456,6 +1493,11 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                   ) : inFolder && topStatus ? (
                     // Folder rows have no status line, so the status takes the time slot.
                     <span
+                      data-testid={
+                        topStatus.icon === "hibernated"
+                          ? `sidebar-hibernated-indicator-${thread.id}`
+                          : undefined
+                      }
                       className={cn(
                         "inline-flex items-center gap-1 text-xs font-medium",
                         topStatus.className,
@@ -1656,6 +1698,11 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
                       />
                     ) : (
                       <span
+                        data-testid={
+                          topStatus.icon === "hibernated"
+                            ? `sidebar-hibernated-indicator-${thread.id}`
+                            : undefined
+                        }
                         className={cn(
                           "inline-flex items-center gap-1 font-medium",
                           topStatus.className,
@@ -1807,12 +1854,15 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   ) => void;
   onFileDropThreads: (threadRef: ScopedThreadRef, files: File[]) => void;
 }) {
+  const gt = useGT();
   const messages = useMessages();
   const thread =
     useThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id)) ?? props.thread;
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
-    statusLabel: null,
+    statusLabel: isThreadHibernated(thread)
+      ? gt("Hibernated", { $context: "thread status: provider session hibernated" })
+      : null,
     projectDisplayName: props.projectDisplayName,
     isActive: props.isRouteActive,
   });

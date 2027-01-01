@@ -283,6 +283,15 @@ function restoreQueuedUserItems(
   return visibleTurnItems;
 }
 
+function preserveThreadHibernatedAt(
+  existing: OrchestrationV2ThreadProjection["thread"],
+  incoming: OrchestrationV2ThreadProjection["thread"],
+): OrchestrationV2ThreadProjection["thread"] {
+  return incoming.hibernatedAt === undefined && existing.hibernatedAt != null
+    ? { ...incoming, hibernatedAt: existing.hibernatedAt }
+    : incoming;
+}
+
 export function applyOrchestrationV2ProjectionEvent(
   projection: OrchestrationV2ThreadProjection | null,
   event: OrchestrationV2DomainEvent,
@@ -300,6 +309,7 @@ export function applyOrchestrationV2ProjectionEvent(
         thread: applyThreadPullRequestLinkUpdate(projection.thread, event.payload),
       };
     case "thread.created":
+      return { ...base, thread: event.payload };
     case "thread.archived":
     case "thread.unarchived":
     case "thread.deleted":
@@ -320,12 +330,15 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.model-selection-updated":
     case "thread.provider-switched":
     case "thread.guest-share-updated":
-      return { ...base, thread: event.payload };
+      return { ...base, thread: preserveThreadHibernatedAt(projection.thread, event.payload) };
     // Visited tracking and tags are not activity: skip the updatedAt bump.
     case "thread.visited":
     case "thread.tags-updated":
     case "thread.marked-unread":
-      return { ...projection, thread: event.payload };
+      return {
+        ...projection,
+        thread: preserveThreadHibernatedAt(projection.thread, event.payload),
+      };
     case "thread.visit-recorded":
       return {
         ...projection,
@@ -340,7 +353,20 @@ export function applyOrchestrationV2ProjectionEvent(
         event.payload.output === undefined && known?.output !== undefined
           ? { ...event.payload, output: known.output }
           : event.payload;
-      const next = { ...base, runs: upsertEntity(base.runs, run) };
+      const wakingRun =
+        event.payload.status === "queued" ||
+        event.payload.status === "preparing" ||
+        event.payload.status === "starting" ||
+        event.payload.status === "running" ||
+        event.payload.status === "waiting";
+      const next = {
+        ...base,
+        thread:
+          wakingRun && base.thread.hibernatedAt != null
+            ? { ...base.thread, hibernatedAt: null }
+            : base.thread,
+        runs: upsertEntity(base.runs, run),
+      };
       const visible = { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
       const wasQueued = known?.status === "queued";
       return wasQueued && event.payload.status !== "queued"
@@ -385,14 +411,37 @@ export function applyOrchestrationV2ProjectionEvent(
         ),
       };
     case "provider-session.attached":
-    case "provider-session.updated":
+    case "provider-session.updated": {
+      const nextHibernatedAt =
+        event.type === "provider-session.updated" &&
+        event.payload.status === "stopped" &&
+        event.payload.hibernatedAt != null
+          ? event.payload.hibernatedAt
+          : event.type === "provider-session.attached" || event.payload.status !== "stopped"
+            ? null
+            : undefined;
       return {
         ...base,
+        thread:
+          nextHibernatedAt === undefined
+            ? base.thread
+            : nextHibernatedAt === null
+              ? base.thread.hibernatedAt == null
+                ? base.thread
+                : { ...base.thread, hibernatedAt: null }
+              : { ...base.thread, hibernatedAt: nextHibernatedAt },
         providerSessions: upsertEntity(base.providerSessions, event.payload),
       };
+    }
     case "provider-session.detached":
       return {
         ...base,
+        thread:
+          event.payload.hibernated === true
+            ? { ...base.thread, hibernatedAt: event.payload.detachedAt }
+            : base.thread.hibernatedAt == null
+              ? base.thread
+              : { ...base.thread, hibernatedAt: null },
         providerSessions: base.providerSessions.filter(
           (session) => session.id !== event.payload.providerSessionId,
         ),

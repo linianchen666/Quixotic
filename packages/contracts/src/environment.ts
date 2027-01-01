@@ -129,6 +129,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadForceStop: Schema.optionalKey(Schema.Boolean),
   /** Serves `orchestration.hibernateThread`; hide Hibernate session where it is absent. */
   threadHibernate: Schema.optionalKey(Schema.Boolean),
+  /** Serves session watchdog RPCs (`subscribeSessionWatchdog`, `setSessionWatchdog`, `continueFailedThread`); hide controls where absent. */
+  sessionWatchdog: Schema.optionalKey(Schema.Boolean),
   /** Every protocol-2 server sends this; older mobile builds still read it. */
   environmentThemes: Schema.optionalKey(Schema.Boolean),
   usageLimitSources: Schema.optionalKey(Schema.Boolean),

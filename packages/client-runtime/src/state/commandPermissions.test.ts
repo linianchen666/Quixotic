@@ -638,3 +638,54 @@ it.effect("rejects protected unary and streamed RPCs outside a guarded command",
     expect(writes).toBe(0);
   }),
 );
+
+it.effect(
+  "requires both operate and settings scopes for setSessionWatchdog and operate for continueFailedThread",
+  () =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const setWatchdog = createCommandPermissions(
+        runtime,
+        ORCHESTRATION_V2_WS_METHODS.setSessionWatchdog,
+      );
+      const continueThread = createCommandPermissions(
+        runtime,
+        ORCHESTRATION_V2_WS_METHODS.continueFailedThread,
+      );
+
+      // Operate alone is enough to continue a failed thread, but not to configure persistent auto-recovery.
+      registry.set(sessions(env), AsyncResult.success(grant(true)));
+      expect(registry.get(continueThread.permissionAtom(env))).toBe(true);
+      yield* continueThread.authorize(registry, env);
+      expect(registry.get(setWatchdog.permissionAtom(env))).toBe(false);
+      expect((yield* setWatchdog.authorize(registry, env).pipe(Effect.flip))._tag).toBe(
+        "EnvironmentAuthorizationError",
+      );
+
+      // Settings alone is also insufficient.
+      registry.set(
+        sessions(env),
+        AsyncResult.success({
+          ...grant(false),
+          scopes: [AuthSettingsWriteScope],
+          permissions: [AuthSettingsWriteScope],
+        }),
+      );
+      expect(registry.get(setWatchdog.permissionAtom(env))).toBe(false);
+
+      // Both operate + settings allow configuring watchdog on the target environment, not another environment.
+      registry.set(
+        sessions(env),
+        AsyncResult.success({
+          ...grant(false),
+          scopes: [AuthOrchestrationOperateScope, AuthSettingsWriteScope],
+          permissions: [AuthOrchestrationOperateScope, AuthSettingsWriteScope],
+        }),
+      );
+      registry.set(sessions(other), AsyncResult.success(grant(false)));
+      expect(registry.get(setWatchdog.permissionAtom(env))).toBe(true);
+      yield* setWatchdog.authorize(registry, env);
+      expect(registry.get(setWatchdog.permissionAtom(other))).toBe(false);
+      expect(registry.get(continueThread.permissionAtom(other))).toBe(false);
+    }),
+);

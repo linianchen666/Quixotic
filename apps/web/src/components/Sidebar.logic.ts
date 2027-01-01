@@ -657,6 +657,7 @@ type ThreadStatusInput = Pick<
   lastVisitedAt?: string | null | undefined;
   pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
   blockedOnThreadWait?: boolean | undefined;
+  hibernatedAt?: string | null | undefined;
 };
 
 // Read at event time: subscribing Sidebar to terminal or modifier state re-renders every row.
@@ -987,6 +988,22 @@ export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): Si
   return "ready";
 }
 
+/** Whether the thread's provider session is currently hibernated and not waking or busy. */
+export function isThreadHibernated(
+  thread: Pick<SidebarThreadSummary, "hibernatedAt"> & SidebarThreadStatusInput,
+): boolean {
+  if (thread.hibernatedAt == null) return false;
+  const status = resolveSidebarThreadStatus(thread);
+  return (
+    status !== "preparing" &&
+    status !== "working" &&
+    status !== "waiting" &&
+    status !== "approval" &&
+    status !== "input" &&
+    status !== "request"
+  );
+}
+
 /** Sidebar row status: a failure the user has already opened settles to ready, like Done. */
 export function resolveSidebarRowStatus(
   thread: ThreadStatusInput & SidebarThreadStatusInput,
@@ -1099,6 +1116,7 @@ export type SidebarV2TopStatusKind =
   | "approval"
   | "done"
   | "failed"
+  | "hibernated"
   | "limited"
   | "input"
   | "request"
@@ -1317,6 +1335,15 @@ export function resolveThreadStatusPill(input: {
       label: msg("Completed"),
       colorClass: "text-emerald-600 dark:text-emerald-300/90",
       dotClass: "bg-emerald-500 dark:bg-emerald-300/90",
+      pulse: false,
+    };
+  }
+
+  if (thread.hibernatedAt != null) {
+    return {
+      label: msg("Hibernated"),
+      colorClass: "text-muted-foreground",
+      dotClass: "bg-muted-foreground/70",
       pulse: false,
     };
   }

@@ -14,6 +14,7 @@ import {
   deleteSelectedThreadEntries,
   getFallbackThreadIdAfterDelete,
   hasUnseenCompletion,
+  isThreadHibernated,
   orderItemsByPreferredIds,
   pinOrderKeyBetween,
   resolveSidebarSweepKeys,
@@ -1792,5 +1793,156 @@ describe("filterSidebarProjectScopeItems", () => {
 
     expect(filter("")).toEqual([ADD_PROJECT_SCOPE_ITEM_VALUE, "all", "p1"]);
     expect(filter("project")).toEqual(["p1"]);
+  });
+});
+
+describe("isThreadHibernated and hibernation status pill", () => {
+  const baseThread = {
+    hasActionableProposedPlan: false,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    pendingSubagentRequest: null,
+    pendingGuestMessageCount: 0,
+    interactionMode: "default" as const,
+    latestRun: {
+      runId: "run-1" as never,
+      status: "completed" as const,
+      requestedAt: "2027-01-01T00:00:00.000Z",
+      startedAt: "2027-01-01T00:00:00.000Z",
+      completedAt: "2027-01-01T00:01:00.000Z",
+      assistantMessageId: null,
+    },
+    runtime: {
+      status: "completed" as const,
+      activeRunId: null,
+      providerInstanceId: "codex" as never,
+      providerName: null,
+      lastError: null,
+      updatedAt: "2027-01-01T00:01:00.000Z",
+    },
+    lastVisitedAt: "2027-01-01T00:02:00.000Z",
+    blockedOnThreadWait: false,
+    hibernatedAt: null as string | null,
+  };
+
+  it("identifies hibernated idle threads and exposes a Hibernated status pill", () => {
+    const hibernated = { ...baseThread, hibernatedAt: "2027-01-01T00:05:00.000Z" };
+    expect(isThreadHibernated(hibernated)).toBe(true);
+    expect(resolveThreadStatusPill({ thread: hibernated })?.label).toBe("Hibernated");
+  });
+
+  it("does not mislabel normal stopped, interrupted, or failed threads as hibernated", () => {
+    expect(isThreadHibernated(baseThread)).toBe(false);
+    expect(resolveThreadStatusPill({ thread: baseThread })).toBeNull();
+
+    const failed = {
+      ...baseThread,
+      latestRun: { ...baseThread.latestRun, status: "failed" as const },
+      runtime: { ...baseThread.runtime, status: "failed" as const, lastError: "crashed" },
+    };
+    expect(isThreadHibernated(failed)).toBe(false);
+  });
+
+  it("clears hibernated state when waking into an active turn or when hibernatedAt is cleared", () => {
+    const waking = {
+      ...baseThread,
+      hibernatedAt: "2027-01-01T00:05:00.000Z",
+      runtime: { ...baseThread.runtime, status: "preparing" as const },
+    };
+    expect(isThreadHibernated(waking)).toBe(false);
+    expect(resolveThreadStatusPill({ thread: waking })?.label).toBe("Connecting");
+
+    const cleared = { ...baseThread, hibernatedAt: null };
+    expect(isThreadHibernated(cleared)).toBe(false);
+    expect(resolveThreadStatusPill({ thread: cleared })).toBeNull();
+  });
+
+  it("prioritizes approval, input, guest request, unseen failure, and unseen completion over hibernated", () => {
+    const hibernated = { ...baseThread, hibernatedAt: "2027-01-01T00:05:00.000Z" };
+
+    expect(
+      resolveThreadStatusPill({ thread: { ...hibernated, hasPendingApprovals: true } })?.label,
+    ).toBe("Pending Approval");
+    expect(isThreadHibernated({ ...hibernated, hasPendingApprovals: true })).toBe(false);
+
+    expect(
+      resolveThreadStatusPill({ thread: { ...hibernated, hasPendingUserInput: true } })?.label,
+    ).toBe("Awaiting Input");
+    expect(isThreadHibernated({ ...hibernated, hasPendingUserInput: true })).toBe(false);
+
+    expect(
+      resolveThreadStatusPill({ thread: { ...hibernated, pendingGuestMessageCount: 1 } })?.label,
+    ).toBe("Guest Request");
+    expect(isThreadHibernated({ ...hibernated, pendingGuestMessageCount: 1 })).toBe(false);
+
+    expect(
+      resolveThreadStatusPill({
+        thread: {
+          ...hibernated,
+          latestRun: { ...hibernated.latestRun, status: "failed" as const },
+          runtime: { ...hibernated.runtime, status: "failed" as const, lastError: "crashed" },
+          lastVisitedAt: "2027-01-01T00:00:30.000Z",
+        },
+      })?.label,
+    ).toBe("Failed");
+
+    expect(
+      resolveThreadStatusPill({
+        thread: {
+          ...hibernated,
+          lastVisitedAt: "2027-01-01T00:00:30.000Z",
+        },
+      })?.label,
+    ).toBe("Completed");
+  });
+
+  it("propagates hibernatedAt from server thread shell through presentThreadShell", () => {
+    const hibernatedAt = DateTime.makeUnsafe("2027-01-01T00:05:00.000Z");
+    const createdAt = DateTime.makeUnsafe("2027-01-01T00:00:00.000Z");
+    const shell = presentThreadShell(localEnvironmentId, {
+      id: "thread-hibernated-shell" as ThreadId,
+      projectId: "project-1" as ProjectId,
+      title: "Hibernated thread",
+      providerInstanceId: "codex" as ProviderInstanceId,
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.3-codex",
+      },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: "thread-hibernated-shell" as ThreadId,
+      },
+      forkedFrom: null,
+      activeProviderThreadId: null,
+      latestRunId: null,
+      activeRunId: null,
+      status: "idle",
+      pendingRuntimeRequest: null,
+      latestVisibleMessage: null,
+      latestUserMessageAt: null,
+      hasActionableProposedPlan: false,
+      itemCount: 0,
+      visibleItemCount: 0,
+      createdBy: "user",
+      creationSource: "web",
+      createdAt,
+      updatedAt: hibernatedAt,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+      hibernatedAt,
+      pinnedAt: null,
+      lastVisitedAt: hibernatedAt,
+      deletedAt: null,
+    });
+
+    expect(shell.hibernatedAt).toBe("2027-01-01T00:05:00.000Z");
+    expect(isThreadHibernated(shell)).toBe(true);
+    expect(resolveThreadStatusPill({ thread: shell })?.label).toBe("Hibernated");
   });
 });

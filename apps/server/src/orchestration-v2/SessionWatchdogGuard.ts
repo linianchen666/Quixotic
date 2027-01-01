@@ -14,12 +14,15 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import { isWatchdogNetworkFailure } from "./SessionWatchdogPolicy.ts";
 
+export type WatchdogMode = "auto" | "manual";
+
 // Server-only precondition. Never let a client supply a continuation source over the wire.
 export const WatchdogSource = Context.Reference<
   | {
       readonly commandId: CommandId;
       readonly runId: RunId;
       readonly worktreePath: string | null;
+      readonly mode?: WatchdogMode;
     }
   | undefined
 >("quixotic-cli/WatchdogSource", { defaultValue: () => undefined });
@@ -44,7 +47,10 @@ export function watchdogSourceRun(
   return latest;
 }
 
-export function watchdogWindow(thread: OrchestrationV2ThreadShell): number | null {
+export function watchdogWindow(
+  thread: OrchestrationV2ThreadShell,
+  mode: WatchdogMode = "auto",
+): number | null {
   if (
     thread.status !== "failed" ||
     !thread.latestRunId ||
@@ -67,6 +73,7 @@ export function watchdogWindow(thread: OrchestrationV2ThreadShell): number | nul
       reset <= DateTime.toEpochMillis(thread.latestRunCompletedAt ?? thread.updatedAt)
     )
       return null;
+    if (mode === "manual") return reset;
     // UsageLimitRecoveryWorker can automatically snooze without arranging a send.
     // A manual update (including cancellation) or an armed resume takes precedence.
     const recovery = thread.limitRecovery;
@@ -78,6 +85,9 @@ export function watchdogWindow(thread: OrchestrationV2ThreadShell): number | nul
     )
       return null;
     return Math.max(reset, snooze);
+  }
+  if (mode === "manual") {
+    return thread.lastErrorClass === "permission_error" ? null : 0;
   }
   return isWatchdogNetworkFailure(thread) ? snooze : null;
 }

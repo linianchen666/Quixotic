@@ -6,7 +6,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { environmentSummaries } from "./presentation";
 import { environmentShell } from "./shell";
 import { environmentThreadShells } from "./threads";
-import { environmentInbox, type InboxItem } from "./needsInput.logic";
+import { environmentInbox, type InboxItem, type InboxMachine } from "./needsInput.logic";
 
 export const inboxOpenAtom = Atom.make(false).pipe(Atom.withLabel("web-needs-input-open"));
 
@@ -57,11 +57,14 @@ const itemsForEnvironment = Atom.family((environmentId: EnvironmentId) =>
 export const needsInputAtom = Atom.make((get) => {
   const items: InboxItem[] = [];
   const unavailable: string[] = [];
+  const machines: InboxMachine[] = [];
   for (const [environmentId, environment] of get(machinesAtom)) {
     const rows = get(itemsForEnvironment(environmentId));
+    const available = rows !== null;
+    machines.push({ environmentId, label: environment.label, available });
     if (rows === null) unavailable.push(environment.label);
     else items.push(...rows);
   }
   items.sort((left, right) => right.time - left.time || left.key.localeCompare(right.key));
-  return { items, unavailable };
+  return { items, unavailable, machines };
 }).pipe(Atom.withLabel("web-needs-input"));

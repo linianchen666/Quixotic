@@ -16,16 +16,27 @@ import {
   InboxIcon,
   MessageCircleQuestionIcon,
   MoonIcon,
+  PlayIcon,
   ShieldQuestionIcon,
   WifiOffIcon,
 } from "lucide-react";
-import { use, useState } from "react";
+import { use, useRef, useState } from "react";
 
+import { useContinueFailedThread } from "../hooks/useContinueFailedThread";
 import { useClientSettings } from "../hooks/useSettings";
 import { useThreadActions } from "../hooks/useThreadActions";
 import { cn } from "../lib/utils";
 import { inboxOpenAtom, needsInputAtom } from "../state/needsInput";
-import type { InboxItem } from "../state/needsInput.logic";
+import {
+  buildInboxProjectOptions,
+  filterInboxItems,
+  INBOX_ALL_FILTER,
+  INBOX_NO_PROJECT_FILTER,
+  type InboxEnvironmentFilter,
+  type InboxItem,
+  type InboxProjectFilter,
+  type InboxStatusFilter,
+} from "../state/needsInput.logic";
 import { sessionHasScope, environmentSession, useEnvironmentScope } from "../state/session";
 import { environmentThreadDetails } from "../state/threads";
 import { formatDateTimeTimestamp } from "../timestampFormat";
@@ -33,6 +44,7 @@ import { ThreadApprovalCard } from "./chat/ChildThreadApprovals";
 import { InboxQuestion } from "./InboxQuestion";
 import { Button } from "./ui/button";
 import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "./ui/dialog";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "./ui/select";
 import { useSidebar } from "./ui/sidebar";
 
 export function InboxButton() {
@@ -68,24 +80,55 @@ function FailureDetails({ item }: { item: InboxItem }) {
   const gt = useGT();
   const registry = use(RegistryContext);
   const canRespond = useEnvironmentScope(item.environmentId, AuthOrchestrationOperateScope);
+  const available = useAtomValue(
+    needsInputAtom,
+    (state) =>
+      state.machines.find((entry) => entry.environmentId === item.environmentId)?.available ??
+      false,
+  );
   const { settleThread } = useThreadActions();
-  const [busy, setBusy] = useState(false);
+  const continueFailedThread = useContinueFailedThread();
+  const inFlightRef = useRef(false);
+  const [action, setAction] = useState<"continue" | "settle" | null>(null);
+  const [continued, setContinued] = useState(false);
   const [failed, setFailed] = useState(false);
-  const settle = async () => {
-    if (
-      !canRespond ||
-      busy ||
-      !registry.get(needsInputAtom).items.some((row) => row.key === item.key)
-    )
-      return;
-    setBusy(true);
-    const result = await settleThread({
-      environmentId: item.environmentId,
-      threadId: item.threadId,
-    });
-    setFailed(result._tag === "Failure");
-    setBusy(false);
+  const threadRef: ScopedThreadRef = {
+    environmentId: item.environmentId,
+    threadId: item.threadId,
   };
+  const expectedRunId = item.runId;
+  const isCurrent = () => {
+    const inbox = registry.get(needsInputAtom);
+    const machine = inbox.machines.find((entry) => entry.environmentId === item.environmentId);
+    return (
+      !!machine?.available &&
+      inbox.items.some((row) => row.key === item.key && row.runId === expectedRunId) &&
+      sessionHasScope(
+        registry.get(environmentSession.sessionStateAtom(item.environmentId)),
+        AuthOrchestrationOperateScope,
+      )
+    );
+  };
+  const handleContinue = async () => {
+    if (!canRespond || !expectedRunId || inFlightRef.current || continued || !isCurrent()) return;
+    inFlightRef.current = true;
+    setAction("continue");
+    setFailed(false);
+    const ok = await continueFailedThread(threadRef, expectedRunId).catch(() => false);
+    if (ok) setContinued(true);
+    inFlightRef.current = false;
+    setAction(null);
+  };
+  const settle = async () => {
+    if (!canRespond || inFlightRef.current || !isCurrent()) return;
+    inFlightRef.current = true;
+    setAction("settle");
+    const result = await settleThread(threadRef);
+    setFailed(result._tag === "Failure");
+    inFlightRef.current = false;
+    setAction(null);
+  };
+  const busy = action !== null;
   return (
     <>
       <p className="max-h-44 overflow-auto whitespace-pre-wrap text-sm select-text wrap-anywhere">
@@ -97,9 +140,27 @@ function FailureDetails({ item }: { item: InboxItem }) {
         </p>
       ) : null}
       {canRespond ? (
-        <Button variant="outline" size="sm-touch" disabled={busy} onClick={() => void settle()}>
-          {gt("Settle thread")}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="default"
+            size="sm-touch"
+            disabled={busy || continued || !available || !expectedRunId}
+            onClick={() => void handleContinue()}
+          >
+            <PlayIcon aria-hidden />
+            {action === "continue"
+              ? gt("Continuing…")
+              : gt("Continue", { $context: "verb, resumes a failed thread" })}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm-touch"
+            disabled={busy || !available}
+            onClick={() => void settle()}
+          >
+            {gt("Settle thread")}
+          </Button>
+        </div>
       ) : null}
     </>
   );
@@ -177,8 +238,11 @@ const colors = {
 function InboxContents({ openThread }: { openThread: (thread: ScopedThreadRef) => void }) {
   const gt = useGT();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const { items, unavailable } = useAtomValue(needsInputAtom);
-  const [filter, setFilter] = useState<InboxItem["kind"] | "all">("all");
+  const { items, machines } = useAtomValue(needsInputAtom);
+  const [environmentFilter, setEnvironmentFilter] =
+    useState<InboxEnvironmentFilter>(INBOX_ALL_FILTER);
+  const [projectFilter, setProjectFilter] = useState<InboxProjectFilter>(INBOX_ALL_FILTER);
+  const [filter, setFilter] = useState<InboxStatusFilter>(INBOX_ALL_FILTER);
   const [expanded, setExpanded] = useState<string | null>(null);
   const labels = {
     all: gt("All", { $context: "all inbox items" }),
@@ -192,7 +256,18 @@ function InboxContents({ openThread }: { openThread: (thread: ScopedThreadRef) =
     input: gt("Input", { $context: "thread status: needs user input" }),
     failed: gt("Failed", { $context: "thread status" }),
   };
-  const visible = filter === "all" ? items : items.filter((item) => item.kind === filter);
+  const {
+    effectiveEnvironment,
+    effectiveProject,
+    projectOptions,
+    visibleItems: visible,
+    counts,
+    unavailable,
+  } = filterInboxItems(items, machines, {
+    environment: environmentFilter,
+    project: projectFilter,
+    status: filter,
+  });
   return (
     <>
       <DialogHeader>
@@ -206,24 +281,97 @@ function InboxContents({ openThread }: { openThread: (thread: ScopedThreadRef) =
           {gt("Alerts are muted before 10 AM local time.")}
         </DialogDescription>
       </DialogHeader>
-      <div className="grid grid-cols-4 gap-1 border-b px-3 pb-3 sm:px-6">
-        {(["all", "approval", "input", "failed"] as const).map((kind) => (
-          <button
-            type="button"
-            key={kind}
-            aria-pressed={filter === kind}
-            className="min-h-11 rounded-lg px-1 text-xs font-medium text-muted-foreground wrap-anywhere hover:bg-accent aria-pressed:bg-secondary aria-pressed:text-foreground sm:min-h-8"
-            onClick={() => {
+      <div className="space-y-2 border-b px-3 pb-3 sm:px-6">
+        <div className="grid grid-cols-2 gap-2">
+          <Select<InboxEnvironmentFilter>
+            value={effectiveEnvironment}
+            onValueChange={(value) => {
+              if (!value) return;
               setExpanded(null);
-              setFilter(kind);
+              setEnvironmentFilter(value);
+              if (projectFilter !== INBOX_ALL_FILTER) {
+                const nextOptions = buildInboxProjectOptions(items, value);
+                if (!nextOptions.some((option) => option.value === projectFilter)) {
+                  setProjectFilter(INBOX_ALL_FILTER);
+                }
+              }
             }}
           >
-            {filters[kind]}{" "}
-            <span className="ms-1 tabular-nums">
-              {kind === "all" ? items.length : items.filter((row) => row.kind === kind).length}
-            </span>
-          </button>
-        ))}
+            <SelectTrigger size="sm" className="min-w-0" aria-label={gt("Filter by machine")}>
+              <SelectValue>
+                {(value: InboxEnvironmentFilter | null) => {
+                  if (!value || value === INBOX_ALL_FILTER) {
+                    return gt("All machines");
+                  }
+                  const machine = machines.find((entry) => entry.environmentId === value);
+                  if (!machine) return gt("All machines");
+                  return machine.available
+                    ? machine.label
+                    : gt("{label} (offline)", { label: machine.label });
+                }}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="start" alignItemWithTrigger={false}>
+              <SelectItem value={INBOX_ALL_FILTER}>{gt("All machines")}</SelectItem>
+              {machines.map((machine) => (
+                <SelectItem key={machine.environmentId} value={machine.environmentId}>
+                  {machine.available
+                    ? machine.label
+                    : gt("{label} (offline)", { label: machine.label })}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+          <Select
+            value={effectiveProject}
+            onValueChange={(value) => {
+              if (!value) return;
+              setExpanded(null);
+              setProjectFilter(value as InboxProjectFilter);
+            }}
+          >
+            <SelectTrigger size="sm" className="min-w-0" aria-label={gt("Filter by project")}>
+              <SelectValue>
+                {(value: InboxProjectFilter | null) => {
+                  if (!value || value === INBOX_ALL_FILTER) {
+                    return gt("All projects");
+                  }
+                  if (value === INBOX_NO_PROJECT_FILTER) {
+                    return gt("No project");
+                  }
+                  return (
+                    projectOptions.find((option) => option.value === value)?.label ??
+                    gt("All projects")
+                  );
+                }}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup align="end" alignItemWithTrigger={false}>
+              <SelectItem value={INBOX_ALL_FILTER}>{gt("All projects")}</SelectItem>
+              {projectOptions.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.title === null ? gt("No project") : option.label}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        </div>
+        <div className="grid grid-cols-4 gap-1">
+          {(["all", "approval", "input", "failed"] as const).map((kind) => (
+            <button
+              type="button"
+              key={kind}
+              aria-pressed={filter === kind}
+              className="min-h-11 rounded-lg px-1 text-xs font-medium text-muted-foreground wrap-anywhere hover:bg-accent aria-pressed:bg-secondary aria-pressed:text-foreground sm:min-h-8"
+              onClick={() => {
+                setExpanded(null);
+                setFilter(kind);
+              }}
+            >
+              {filters[kind]} <span className="ms-1 tabular-nums">{counts[kind]}</span>
+            </button>
+          ))}
+        </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-safe sm:px-4">
         {unavailable.length > 0 ? (

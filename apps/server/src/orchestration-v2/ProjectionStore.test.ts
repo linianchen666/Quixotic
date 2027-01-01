@@ -12,6 +12,7 @@ import {
   ContextHandoffId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
@@ -12422,5 +12423,220 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         }
       }
     }),
+  );
+
+  it.effect(
+    "persists hibernatedAt from hibernation events, ignores normal stops/errors, and clears on waking run or reattach",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const threadId = ThreadId.make("thread:hibernation-state");
+        const projectId = ProjectId.make("project:hibernation-state");
+        const sessionId = ProviderSessionId.make("session:hibernation-state");
+        const t0 = DateTime.makeUnsafe("2027-01-01T00:00:00.000Z");
+        const t1 = DateTime.makeUnsafe("2027-01-01T00:01:00.000Z");
+        const t2 = DateTime.makeUnsafe("2027-01-01T00:02:00.000Z");
+        const t3 = DateTime.makeUnsafe("2027-01-01T00:03:00.000Z");
+        const t4 = DateTime.makeUnsafe("2027-01-01T00:04:00.000Z");
+        const t5 = DateTime.makeUnsafe("2027-01-01T00:05:00.000Z");
+        const t6 = DateTime.makeUnsafe("2027-01-01T00:06:00.000Z");
+
+        const baseSession = {
+          id: sessionId,
+          driver,
+          providerInstanceId,
+          status: "ready" as const,
+          cwd: "/repo",
+          model: modelSelection.model,
+          capabilities: CodexProviderCapabilitiesV2,
+          extensionStatuses: [],
+          createdAt: t0,
+          updatedAt: t0,
+          lastError: null,
+        };
+
+        const createdEvent: Extract<
+          OrchestrationV2DomainEvent,
+          { readonly type: "thread.created" }
+        > = {
+          id: EventId.make("event:hib:thread-created"),
+          type: "thread.created",
+          threadId,
+          driver,
+          providerInstanceId,
+          occurredAt: t0,
+          payload: {
+            id: threadId,
+            projectId,
+            title: "Hibernation test",
+            providerInstanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            lineage: {
+              parentThreadId: null,
+              relationshipToParent: null,
+              rootThreadId: threadId,
+            },
+            forkedFrom: null,
+            activeProviderThreadId: null,
+            createdBy: "user",
+            creationSource: "web",
+            createdAt: t0,
+            updatedAt: t0,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+        };
+        let replayed = ProjectionStore.emptyProjection(createdEvent);
+        const applyBoth = (event: OrchestrationV2DomainEvent) =>
+          Effect.gen(function* () {
+            yield* store.apply(event);
+            replayed = ProjectionStore.applyToProjection(replayed, event);
+          });
+        const assertHibernatedAt = (expected: DateTime.Utc | null) =>
+          Effect.gen(function* () {
+            const shell = yield* store.getThreadShell(threadId);
+            const snapshotShell = (yield* store.getShellSnapshot()).threads.find(
+              (t) => t.id === threadId,
+            );
+            const projection = yield* store.getThreadProjection(threadId);
+            const fromProjection = ProjectionStore.threadShellFromProjection(projection);
+            const fromReplay = ProjectionStore.threadShellFromProjection(replayed);
+            assert.deepEqual(shell?.hibernatedAt, expected);
+            assert.deepEqual(snapshotShell?.hibernatedAt, expected);
+            assert.deepEqual(fromProjection.hibernatedAt, expected);
+            assert.deepEqual(fromReplay.hibernatedAt, expected);
+          });
+
+        yield* applyBoth(createdEvent);
+
+        yield* applyBoth({
+          id: EventId.make("event:hib:attached"),
+          type: "provider-session.attached",
+          threadId,
+          driver,
+          providerInstanceId,
+          occurredAt: t0,
+          payload: baseSession,
+        });
+
+        // Normal stop without hibernatedAt must NOT mark the thread hibernated.
+        yield* applyBoth({
+          id: EventId.make("event:hib:normal-stop"),
+          type: "provider-session.updated",
+          threadId,
+          driver,
+          providerInstanceId,
+          occurredAt: t1,
+          payload: { ...baseSession, status: "stopped", hibernatedAt: null, updatedAt: t1 },
+        });
+        yield* assertHibernatedAt(null);
+
+        // Runtime error must NOT mark the thread hibernated.
+        yield* applyBoth({
+          id: EventId.make("event:hib:error"),
+          type: "provider-session.updated",
+          threadId,
+          driver,
+          providerInstanceId,
+          occurredAt: t2,
+          payload: {
+            ...baseSession,
+            status: "error",
+            hibernatedAt: null,
+            lastError: "boom",
+            updatedAt: t2,
+          },
+        });
+        yield* assertHibernatedAt(null);
+
+        // Hibernation release persists hibernatedAt in SQLite, shell snapshot, and replay.
+        yield* applyBoth({
+          id: EventId.make("event:hib:hibernated"),
+          type: "provider-session.updated",
+          threadId,
+          driver,
+          providerInstanceId,
+          occurredAt: t3,
+          payload: { ...baseSession, status: "stopped", hibernatedAt: t3, updatedAt: t3 },
+        });
+        yield* assertHibernatedAt(t3);
+
+        // Subsequent thread updates omitting hibernatedAt must preserve it.
+        yield* applyBoth({
+          id: EventId.make("event:hib:visited"),
+          type: "thread.visited",
+          threadId,
+          driver,
+          providerInstanceId,
+          occurredAt: t3,
+          payload: { ...createdEvent.payload, lastVisitedAt: t3 },
+        });
+        yield* assertHibernatedAt(t3);
+
+        // Waking run clears hibernatedAt immediately.
+        const runId = RunId.make("run:hib:wake");
+        yield* applyBoth({
+          id: EventId.make("event:hib:wake-run"),
+          type: "run.created",
+          threadId,
+          runId,
+          driver,
+          providerInstanceId,
+          occurredAt: t4,
+          payload: {
+            id: runId,
+            threadId,
+            ordinal: 1,
+            providerInstanceId,
+            modelSelection,
+            providerThreadId: null,
+            userMessageId: MessageId.make("msg:hib:wake"),
+            rootNodeId: NodeId.make("node:hib:wake"),
+            activeAttemptId: null,
+            status: "preparing",
+            requestedAt: t4,
+            startedAt: null,
+            completedAt: null,
+            checkpointId: null,
+            contextHandoffId: null,
+          },
+        });
+        yield* assertHibernatedAt(null);
+
+        // Shared-session hibernated detach sets hibernatedAt; reattaching clears it.
+        yield* applyBoth({
+          id: EventId.make("event:hib:shared-detach"),
+          type: "provider-session.detached",
+          threadId,
+          driver,
+          providerInstanceId,
+          occurredAt: t5,
+          payload: {
+            providerSessionId: sessionId,
+            detachedAt: t5,
+            reason: "Session hibernated.",
+            hibernated: true,
+          },
+        });
+        yield* assertHibernatedAt(t5);
+
+        yield* applyBoth({
+          id: EventId.make("event:hib:reattached"),
+          type: "provider-session.attached",
+          threadId,
+          driver,
+          providerInstanceId,
+          occurredAt: t6,
+          payload: { ...baseSession, updatedAt: t6 },
+        });
+        yield* assertHibernatedAt(null);
+      }),
   );
 });

@@ -911,4 +911,75 @@ describe("provider-thread.updated", () => {
       ProviderThreadId.make("provider-thread-current"),
     );
   });
+
+  it("tracks hibernatedAt across stop, thread metadata updates, waking runs, shared detach, and reattach", () => {
+    const t1 = DateTime.makeUnsafe("2026-06-20T00:01:00.000Z");
+    const t2 = DateTime.makeUnsafe("2026-06-20T00:02:00.000Z");
+    const t3 = DateTime.makeUnsafe("2026-06-20T00:03:00.000Z");
+    const baseSession = {
+      id: "session-hib",
+      driver: "codex",
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      status: "ready",
+      cwd: "/repo",
+      model: "gpt-5.4",
+      capabilities: {},
+      createdAt: now,
+      updatedAt: now,
+      lastError: null,
+    };
+
+    let current = applyOrchestrationV2ProjectionEvent(emptyProjection, {
+      id: "event-hib-stop",
+      type: "provider-session.updated",
+      threadId,
+      occurredAt: t1,
+      payload: { ...baseSession, status: "stopped", hibernatedAt: t1, updatedAt: t1 },
+    } as OrchestrationV2DomainEvent);
+    expect(current?.thread.hibernatedAt).toEqual(t1);
+
+    // A thread.visited update omitting hibernatedAt preserves it.
+    current = applyOrchestrationV2ProjectionEvent(current, {
+      id: "event-hib-visited",
+      type: "thread.visited",
+      threadId,
+      occurredAt: t1,
+      payload: { ...emptyProjection.thread, lastVisitedAt: t1 },
+    } as OrchestrationV2DomainEvent);
+    expect(current?.thread.hibernatedAt).toEqual(t1);
+
+    // A waking run clears hibernatedAt.
+    current = applyOrchestrationV2ProjectionEvent(current, {
+      id: "event-hib-wake",
+      type: "run.created",
+      threadId,
+      occurredAt: t2,
+      payload: { ...run, status: "preparing" },
+    } as OrchestrationV2DomainEvent);
+    expect(current?.thread.hibernatedAt).toBeNull();
+
+    // Shared-session hibernated detach sets hibernatedAt; reattach clears it.
+    current = applyOrchestrationV2ProjectionEvent(current, {
+      id: "event-hib-detach",
+      type: "provider-session.detached",
+      threadId,
+      occurredAt: t2,
+      payload: {
+        providerSessionId: "session-hib",
+        detachedAt: t2,
+        reason: "Session hibernated.",
+        hibernated: true,
+      },
+    } as OrchestrationV2DomainEvent);
+    expect(current?.thread.hibernatedAt).toEqual(t2);
+
+    current = applyOrchestrationV2ProjectionEvent(current, {
+      id: "event-hib-reattach",
+      type: "provider-session.attached",
+      threadId,
+      occurredAt: t3,
+      payload: { ...baseSession, updatedAt: t3 },
+    } as OrchestrationV2DomainEvent);
+    expect(current?.thread.hibernatedAt).toBeNull();
+  });
 });

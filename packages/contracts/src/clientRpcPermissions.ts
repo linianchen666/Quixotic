@@ -97,6 +97,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [ORCHESTRATION_V2_WS_METHODS.forceStopThread]: AuthOrchestrationOperateScope,
   // Manual hibernation releases idle provider processes for a thread.
   [ORCHESTRATION_V2_WS_METHODS.hibernateThread]: AuthOrchestrationOperateScope,
+  // Per-session automatic recovery configures persistent background retries and operates the thread.
+  [ORCHESTRATION_V2_WS_METHODS.setSessionWatchdog]: AuthOrchestrationOperateScope,
+  [ORCHESTRATION_V2_WS_METHODS.continueFailedThread]: AuthOrchestrationOperateScope,
   // A guest link hands thread access to someone outside, like a pairing link.
   [WS_METHODS.guestShareCreate]: AuthAccessWriteScope,
   [WS_METHODS.peerLinksLink]: AuthAccessWriteScope,
@@ -142,6 +145,9 @@ export function clientRpcRequiredScopes(
   // Checking a secret source resolves a caller-named reference and applies it to providers.
   if (method === WS_METHODS.serverCheckSecretSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
+  }
+  if (method === ORCHESTRATION_V2_WS_METHODS.setSessionWatchdog) {
+    return [AuthOrchestrationOperateScope, AuthSettingsWriteScope];
   }
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)
     ? [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]]

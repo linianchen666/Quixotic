@@ -546,6 +546,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  /** Set when the thread's provider session or shared-session load was hibernated; cleared on wakeup. */
+  hibernatedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   guestShare: Schema.optional(Schema.NullOr(ThreadGuestShare)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -1133,6 +1135,8 @@ export const OrchestrationV2ProviderSession = Schema.Struct({
   startupPhase: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
   /** Set by a session that serves several threads: the one thread whose start the phase describes. */
   startupPhaseThreadId: Schema.optionalKey(ThreadId),
+  /** Set when released due to idle or manual hibernation, not normal stop or error. */
+  hibernatedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
   lastError: Schema.NullOr(Schema.String),
@@ -1143,6 +1147,8 @@ export const OrchestrationV2ProviderSessionDetached = Schema.Struct({
   providerSessionId: ProviderSessionId,
   detachedAt: Schema.DateTimeUtc,
   reason: Schema.optional(Schema.String),
+  /** Set when this thread was unloaded/detached from a shared session due to hibernation. */
+  hibernated: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2ProviderSessionDetached =
   typeof OrchestrationV2ProviderSessionDetached.Type;
@@ -2486,6 +2492,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
+  hibernatedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecovery)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -2660,6 +2667,7 @@ export const OrchestrationV2AppThreadJson = OrchestrationV2AppThread.mapFields((
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastSnoozeWakeAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  hibernatedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtcFromString).pipe(
@@ -2734,6 +2742,7 @@ export type OrchestrationV2CheckpointScopeJson = typeof OrchestrationV2Checkpoin
 export const OrchestrationV2ProviderSessionJson = OrchestrationV2ProviderSession.mapFields(
   (fields) => ({
     ...fields,
+    hibernatedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
     createdAt: Schema.DateTimeUtcFromString,
     updatedAt: Schema.DateTimeUtcFromString,
   }),
@@ -3123,6 +3132,7 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   unsettledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   snoozedUntil: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   snoozedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
+  hibernatedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   pinnedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   autoSettleDisabledAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
@@ -4133,6 +4143,9 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
   hibernateThread: "orchestration.hibernateThread",
+  subscribeSessionWatchdog: "orchestration.subscribeSessionWatchdog",
+  setSessionWatchdog: "orchestration.setSessionWatchdog",
+  continueFailedThread: "orchestration.continueFailedThread",
   getTurnItem: "orchestration.getTurnItem",
   launchThread: "orchestration.launchThread",
   subscribeShell: "orchestration.subscribeShell",
@@ -4645,6 +4658,70 @@ export class OrchestrationV2HibernateThreadError extends Schema.TaggedError<Orch
   }
 }
 
+export const OrchestrationV2SessionWatchdogState = Schema.Struct({
+  enabled: Schema.Boolean,
+  attempt: NonNegativeInt,
+  nextAttemptAt: Schema.NullOr(Schema.Number),
+});
+export type OrchestrationV2SessionWatchdogState = typeof OrchestrationV2SessionWatchdogState.Type;
+
+export const OrchestrationV2SubscribeSessionWatchdogInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type OrchestrationV2SubscribeSessionWatchdogInput =
+  typeof OrchestrationV2SubscribeSessionWatchdogInput.Type;
+
+export const OrchestrationV2SetSessionWatchdogInput = Schema.Struct({
+  threadId: ThreadId,
+  enabled: Schema.Boolean,
+});
+export type OrchestrationV2SetSessionWatchdogInput =
+  typeof OrchestrationV2SetSessionWatchdogInput.Type;
+
+export const OrchestrationV2ContinueFailedThreadInput = Schema.Struct({
+  threadId: ThreadId,
+  expectedRunId: RunId,
+});
+export type OrchestrationV2ContinueFailedThreadInput =
+  typeof OrchestrationV2ContinueFailedThreadInput.Type;
+
+export const OrchestrationV2ContinueFailedThreadOutcome = Schema.Literals([
+  "continued",
+  "already_continued",
+  "not_eligible",
+  "waiting_for_limit_reset",
+  "busy",
+]);
+export type OrchestrationV2ContinueFailedThreadOutcome =
+  typeof OrchestrationV2ContinueFailedThreadOutcome.Type;
+
+export const OrchestrationV2ContinueFailedThreadResult = Schema.Struct({
+  outcome: OrchestrationV2ContinueFailedThreadOutcome,
+  nextAttemptAt: Schema.NullOr(Schema.Number),
+});
+export type OrchestrationV2ContinueFailedThreadResult =
+  typeof OrchestrationV2ContinueFailedThreadResult.Type;
+
+export class OrchestrationV2SessionWatchdogError extends Schema.TaggedError<OrchestrationV2SessionWatchdogError>()(
+  "OrchestrationV2SessionWatchdogError",
+  {
+    threadId: ThreadId,
+    reason: Schema.Literals(["invalid-thread", "storage", "dispatch-failed"]),
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "invalid-thread":
+        return "Choose an existing, unarchived conversation.";
+      case "dispatch-failed":
+        return "Could not continue the failed session.";
+      default:
+        return "Could not access the session watchdog.";
+    }
+  }
+}
+
 export const OrchestrationV2GetWorkflowScriptInput = Schema.Struct({
   threadId: ThreadId,
   scriptPath: TrimmedNonEmptyString,
@@ -4894,6 +4971,18 @@ export const OrchestrationV2RpcSchemas = {
   hibernateThread: {
     input: OrchestrationV2HibernateThreadInput,
     output: OrchestrationV2HibernateThreadResult,
+  },
+  subscribeSessionWatchdog: {
+    input: OrchestrationV2SubscribeSessionWatchdogInput,
+    output: OrchestrationV2SessionWatchdogState,
+  },
+  setSessionWatchdog: {
+    input: OrchestrationV2SetSessionWatchdogInput,
+    output: OrchestrationV2SessionWatchdogState,
+  },
+  continueFailedThread: {
+    input: OrchestrationV2ContinueFailedThreadInput,
+    output: OrchestrationV2ContinueFailedThreadResult,
   },
   getWorkflowScript: {
     input: OrchestrationV2GetWorkflowScriptInput,

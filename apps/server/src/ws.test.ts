@@ -16,6 +16,7 @@ import {
   type WorkflowRun,
   type WorkflowStep,
   AuthSessionId,
+  AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
   ORCHESTRATION_PROTOCOL_VERSION,
@@ -185,6 +186,7 @@ import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 
 import * as EventStore from "./orchestration-v2/EventStore.ts";
 import * as SessionLifecycleEvents from "./orchestration-v2/SessionLifecycleEvents.ts";
+import * as SessionWatchdog from "./orchestration-v2/SessionWatchdog.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
@@ -938,6 +940,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
   Layer.mock(Orchestrator.OrchestratorV2)({}),
   Layer.mock(SessionLifecycleEvents.SessionLifecycleEvents)({}),
+  Layer.mock(SessionWatchdog.SessionWatchdog)({}),
   Layer.mock(OtlpEndpointCheck.OtlpEndpointCheck)({}),
   Layer.mock(PairingGrantStore.PairingGrantStore)({}),
   Layer.mock(PeerLinks.PeerLinks)({}),
@@ -3570,4 +3573,231 @@ it.effect("defers assertCheckoutIdle to GitWorkflowService beforeCheckout for sw
       "prepare:worktree:false",
     ]);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+const sessionWatchdogTags = [
+  ORCHESTRATION_V2_WS_METHODS.subscribeSessionWatchdog,
+  ORCHESTRATION_V2_WS_METHODS.setSessionWatchdog,
+  ORCHESTRATION_V2_WS_METHODS.continueFailedThread,
+] as const;
+const sessionWatchdogRpcs = WsRpcGroup.omit(
+  ...[...WsRpcGroup.requests.keys()].filter(
+    (
+      tag,
+    ): tag is Exclude<
+      keyof typeof RpcAuthorization.RPC_REQUIRED_SCOPES,
+      (typeof sessionWatchdogTags)[number]
+    > => !(sessionWatchdogTags as ReadonlyArray<string>).includes(tag),
+  ),
+);
+
+/** A client for the session watchdog RPCs whose session holds `scopes`; `calls` records what reached the service. */
+const makeSessionWatchdogClient = Effect.fn("test.makeSessionWatchdogClient")(function* (
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+  calls: Array<unknown>,
+  options?: {
+    readonly subject?: string;
+    readonly initialState?: {
+      readonly enabled: boolean;
+      readonly attempt: number;
+      readonly nextAttemptAt: number | null;
+    };
+    readonly continueResult?: {
+      readonly outcome:
+        | "continued"
+        | "already_continued"
+        | "not_eligible"
+        | "waiting_for_limit_reset"
+        | "busy";
+      readonly nextAttemptAt: number | null;
+    };
+  },
+) {
+  const initialState = options?.initialState ?? {
+    enabled: true,
+    attempt: 2,
+    nextAttemptAt: 1_700_000_000_000,
+  };
+  const continueResult = options?.continueResult ?? {
+    outcome: "continued" as const,
+    nextAttemptAt: null,
+  };
+  const services = Layer.mergeAll(
+    layerUnusedConfigRpcServices,
+    Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+    Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+    Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+    Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+    Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+    Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+    Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+    Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+    Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+    Layer.mock(SessionWatchdog.SessionWatchdog)({
+      subscribe: (threadId) =>
+        Stream.suspend(() => {
+          calls.push({ subscribe: threadId });
+          return Stream.make(initialState);
+        }),
+      set: (threadId, enabled) =>
+        Effect.sync(() => {
+          calls.push({ set: [threadId, enabled] });
+          return { enabled, attempt: 0, nextAttemptAt: null };
+        }),
+      continueNow: (threadId, expectedRunId) =>
+        Effect.sync(() => {
+          calls.push({ continueNow: [threadId, expectedRunId] });
+          return continueResult;
+        }),
+    }),
+  );
+  return yield* RpcTest.makeClient(sessionWatchdogRpcs).pipe(
+    Effect.provide(
+      layerWsRpc(
+        {
+          sessionId: AuthSessionId.make("watchdog-test"),
+          subject: options?.subject ?? "watchdog-test",
+          method: "browser-session-cookie",
+          scopes: [...scopes],
+        },
+        yield* ServerBrowser.ServerBrowser,
+        () => Effect.void,
+        { secretReferences: true },
+      ).pipe(Layer.provide(services), Layer.merge(RpcAuthorization.layer(scopes))),
+    ),
+  );
+});
+
+it.effect(
+  "session watchdog RPC continueFailedThread enforces operate scope and forwards threadId and expectedRunId",
+  () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-watchdog-continue");
+      const expectedRunId = RunId.make("run-failed-1");
+      const calls: Array<unknown> = [];
+
+      const readOnly = yield* makeSessionWatchdogClient([AuthOrchestrationReadScope], calls);
+      const refused = yield* readOnly[ORCHESTRATION_V2_WS_METHODS.continueFailedThread]({
+        threadId,
+        expectedRunId,
+      }).pipe(Effect.flip);
+      assert.strictEqual(refused._tag, "EnvironmentAuthorizationError");
+      assert.deepEqual(calls, []);
+
+      const expectedOutcome = {
+        outcome: "waiting_for_limit_reset" as const,
+        nextAttemptAt: 1_700_000_060_000,
+      };
+      const operator = yield* makeSessionWatchdogClient([AuthOrchestrationOperateScope], calls, {
+        continueResult: expectedOutcome,
+      });
+      const result = yield* operator[ORCHESTRATION_V2_WS_METHODS.continueFailedThread]({
+        threadId,
+        expectedRunId,
+      });
+      assert.deepEqual(result, expectedOutcome);
+      assert.deepEqual(calls, [{ continueNow: [threadId, expectedRunId] }]);
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect(
+  "session watchdog RPC setSessionWatchdog enforces operate + settings:write and rejects automatic EasyTier sessions",
+  () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-watchdog-set");
+      const calls: Array<unknown> = [];
+
+      const operateOnly = yield* makeSessionWatchdogClient(
+        [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+        calls,
+      );
+      const missingSettings = yield* operateOnly[ORCHESTRATION_V2_WS_METHODS.setSessionWatchdog]({
+        threadId,
+        enabled: true,
+      }).pipe(Effect.flip);
+      assert.strictEqual(missingSettings._tag, "EnvironmentAuthorizationError");
+      if (missingSettings._tag === "EnvironmentAuthorizationError") {
+        assert.strictEqual(missingSettings.requiredScope, AuthOrchestrationOperateScope);
+        assert.strictEqual(missingSettings.requiredPermission, AuthSettingsWriteScope);
+      }
+
+      const settingsOnly = yield* makeSessionWatchdogClient(
+        [AuthOrchestrationReadScope, AuthSettingsWriteScope],
+        calls,
+      );
+      const missingOperate = yield* settingsOnly[ORCHESTRATION_V2_WS_METHODS.setSessionWatchdog]({
+        threadId,
+        enabled: true,
+      }).pipe(Effect.flip);
+      assert.strictEqual(missingOperate._tag, "EnvironmentAuthorizationError");
+      if (missingOperate._tag === "EnvironmentAuthorizationError") {
+        assert.strictEqual(missingOperate.requiredScope, AuthOrchestrationOperateScope);
+        assert.strictEqual(missingOperate.requiredPermission, AuthOrchestrationOperateScope);
+      }
+
+      const automaticEasyTier = yield* makeSessionWatchdogClient(
+        [AuthOrchestrationReadScope, AuthOrchestrationOperateScope, AuthSettingsWriteScope],
+        calls,
+        { subject: "easytier-mesh:peer:client" },
+      );
+      const refusedEasyTier = yield* automaticEasyTier[
+        ORCHESTRATION_V2_WS_METHODS.setSessionWatchdog
+      ]({
+        threadId,
+        enabled: true,
+      }).pipe(Effect.flip);
+      assert.strictEqual(refusedEasyTier._tag, "EnvironmentAuthorizationError");
+      if (refusedEasyTier._tag === "EnvironmentAuthorizationError") {
+        assert.strictEqual(
+          refusedEasyTier.message,
+          "Pair directly before configuring automatic recovery.",
+        );
+        assert.strictEqual(refusedEasyTier.requiredScope, AuthOrchestrationOperateScope);
+        assert.strictEqual(refusedEasyTier.requiredPermission, AuthSettingsWriteScope);
+      }
+      assert.deepEqual(calls, []);
+
+      const pairedOperator = yield* makeSessionWatchdogClient(
+        [AuthOrchestrationOperateScope, AuthSettingsWriteScope],
+        calls,
+      );
+      const updated = yield* pairedOperator[ORCHESTRATION_V2_WS_METHODS.setSessionWatchdog]({
+        threadId,
+        enabled: true,
+      });
+      assert.deepEqual(updated, { enabled: true, attempt: 0, nextAttemptAt: null });
+      assert.deepEqual(calls, [{ set: [threadId, true] }]);
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect(
+  "session watchdog RPC subscribeSessionWatchdog enforces read scope and streams initial state",
+  () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-watchdog-subscribe");
+      const initialState = {
+        enabled: true,
+        attempt: 2,
+        nextAttemptAt: 1_700_000_000_000,
+      };
+      const calls: Array<unknown> = [];
+
+      const withoutRead = yield* makeSessionWatchdogClient([AuthOrchestrationOperateScope], calls, {
+        initialState,
+      });
+      const refused = yield* withoutRead[ORCHESTRATION_V2_WS_METHODS.subscribeSessionWatchdog]({
+        threadId,
+      }).pipe(Stream.runCollect, Effect.flip);
+      assert.strictEqual(refused._tag, "EnvironmentAuthorizationError");
+      assert.deepEqual(calls, []);
+
+      const reader = yield* makeSessionWatchdogClient([AuthOrchestrationReadScope], calls, {
+        initialState,
+      });
+      const states = yield* reader[ORCHESTRATION_V2_WS_METHODS.subscribeSessionWatchdog]({
+        threadId,
+      }).pipe(Stream.runCollect);
+      assert.deepEqual(states, [initialState]);
+      assert.deepEqual(calls, [{ subscribe: threadId }]);
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );

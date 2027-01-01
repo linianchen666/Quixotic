@@ -485,11 +485,17 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     }) => Effect.Effect<void>;
     readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
     readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
+    readonly hasPendingBackgroundWorkForProviderThread?: (
+      providerThread: OrchestrationV2ProviderThread,
+    ) => Effect.Effect<boolean>;
     readonly backgroundTasksEndWithProcess?: boolean;
     readonly hangSessionScopeClose?: boolean;
     readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
     readonly interruptTurn?: Effect.Effect<void>;
     readonly beforeUnload?: Effect.Effect<void>;
+    readonly beforeUnloadForThread?: (
+      providerThread: OrchestrationV2ProviderThread,
+    ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
     readonly unloads?: Queue.Queue<string>;
     readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
     readonly spawnBeforeOpen?: boolean;
@@ -599,11 +605,17 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
           ...(options.hasPendingBackgroundWork === undefined
             ? {}
             : { hasPendingBackgroundWork: options.hasPendingBackgroundWork }),
-          ...(options.hasPendingBackgroundWorkForThread === undefined
-            ? {}
-            : {
-                hasPendingBackgroundWorkForThread: () => options.hasPendingBackgroundWorkForThread!,
-              }),
+          ...(options.hasPendingBackgroundWorkForProviderThread !== undefined
+            ? {
+                hasPendingBackgroundWorkForThread: (providerThread) =>
+                  options.hasPendingBackgroundWorkForProviderThread!(providerThread),
+              }
+            : options.hasPendingBackgroundWorkForThread === undefined
+              ? {}
+              : {
+                  hasPendingBackgroundWorkForThread: () =>
+                    options.hasPendingBackgroundWorkForThread!,
+                }),
           ensureThread: () => unimplemented("ensureThread unused in test"),
           resumeThread: (threadInput) =>
             Ref.update(state, (current) => ({
@@ -621,6 +633,11 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
             })).pipe(Effect.andThen(options.interruptTurn ?? Effect.void)),
           unloadThread: ({ providerThread, archive }) =>
             (options.beforeUnload ?? Effect.void).pipe(
+              Effect.andThen(
+                options.beforeUnloadForThread === undefined
+                  ? Effect.void
+                  : options.beforeUnloadForThread(providerThread),
+              ),
               Effect.andThen(
                 Ref.update(state, (current) => ({
                   ...current,
@@ -675,11 +692,17 @@ function layerTest(input: {
   };
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
+  readonly hasPendingBackgroundWorkForProviderThread?: (
+    providerThread: OrchestrationV2ProviderThread,
+  ) => Effect.Effect<boolean>;
   readonly backgroundTasksEndWithProcess?: boolean;
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly interruptTurn?: Effect.Effect<void>;
   readonly beforeUnload?: Effect.Effect<void>;
+  readonly beforeUnloadForThread?: (
+    providerThread: OrchestrationV2ProviderThread,
+  ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly unloads?: Queue.Queue<string>;
   readonly archive?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly spawnBeforeOpen?: boolean;
@@ -723,6 +746,12 @@ function layerTest(input: {
       ...(input.hasPendingBackgroundWorkForThread === undefined
         ? {}
         : { hasPendingBackgroundWorkForThread: input.hasPendingBackgroundWorkForThread }),
+      ...(input.hasPendingBackgroundWorkForProviderThread === undefined
+        ? {}
+        : {
+            hasPendingBackgroundWorkForProviderThread:
+              input.hasPendingBackgroundWorkForProviderThread,
+          }),
       ...(input.backgroundTasksEndWithProcess === undefined
         ? {}
         : { backgroundTasksEndWithProcess: input.backgroundTasksEndWithProcess }),
@@ -732,6 +761,9 @@ function layerTest(input: {
       ...(input.startTurn === undefined ? {} : { startTurn: input.startTurn }),
       ...(input.interruptTurn === undefined ? {} : { interruptTurn: input.interruptTurn }),
       ...(input.beforeUnload === undefined ? {} : { beforeUnload: input.beforeUnload }),
+      ...(input.beforeUnloadForThread === undefined
+        ? {}
+        : { beforeUnloadForThread: input.beforeUnloadForThread }),
       ...(input.unloads === undefined ? {} : { unloads: input.unloads }),
       ...(input.archive === undefined ? {} : { archive: input.archive }),
       ...(input.spawnBeforeOpen === undefined ? {} : { spawnBeforeOpen: input.spawnBeforeOpen }),
@@ -5866,6 +5898,210 @@ it.effect(
       );
     }),
 );
+
+const openFreshSessionRoundsFixture = Effect.fnUntraced(function* (
+  state: Ref.Ref<TestProviderRuntimeState>,
+  threadId: ThreadId,
+) {
+  const eventSink = yield* EventSink.EventSinkV2;
+  const idAllocator = yield* IdAllocator.IdAllocatorV2;
+  const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+  const eventStore = yield* EventStore.EventStoreV2;
+  const now = yield* DateTime.now;
+  const providerSessionId = idAllocator.derive.providerSession({
+    providerInstanceId: modelSelection.instanceId,
+  });
+  yield* eventSink.write({
+    events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+  });
+  const runtime = yield* manager.open({
+    threadId,
+    providerSessionId,
+    modelSelection,
+    runtimePolicy,
+  });
+  for (const round of [1, 2]) {
+    const runId = idAllocator.derive.run({ threadId, ordinal: round });
+    const providerThread = makeProviderThread({
+      idAllocator,
+      threadId,
+      providerSessionId,
+      now,
+      nativeThreadId: `native-round-${round}`,
+    });
+    yield* runtime.startTurn({
+      appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
+      threadId,
+      runId,
+      runOrdinal: round,
+      providerTurnOrdinal: 1,
+      attemptId: idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 }),
+      rootNodeId: idAllocator.derive.rootNode({ runId }),
+      providerThread,
+      message: {
+        createdBy: "user",
+        creationSource: "server",
+        messageId: yield* idAllocator.allocate.message({ threadId, ordinal: round }),
+        text: "Reply with OK.",
+        attachments: [],
+      },
+      modelSelection,
+      runtimePolicy,
+    });
+    const subscription = yield* runtime.subscribeEvents!;
+    yield* Queue.offer((yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!, {
+      type: "turn.terminal",
+      driver: CODEX_DRIVER,
+      providerThreadId: providerThread.id,
+      providerTurnId: idAllocator.derive.providerTurn({
+        driver: CODEX_DRIVER,
+        nativeTurnId: `native-turn-${round}`,
+      }),
+      runOrdinal: round,
+      status: "completed",
+      failure: null,
+      threadDisposition: "reusable",
+    });
+    yield* subscription.events.pipe(Stream.runHead);
+  }
+  const hibernatedDetachCount = () =>
+    Stream.runCollect(eventStore.read({ threadId })).pipe(
+      Effect.map(
+        (stored) =>
+          stored.filter(
+            ({ event }) =>
+              event.type === "provider-session.detached" && event.payload.hibernated === true,
+          ).length,
+      ),
+    );
+  return { manager, projectionStore, providerSessionId, hibernatedDetachCount };
+});
+
+it.effect(
+  "ProviderSessionManagerV2 marks replaced fresh-session threads hibernated once only after all native threads unload in either order",
+  () =>
+    Effect.gen(function* () {
+      for (const delayedNativeThreadId of ["native-round-1", "native-round-2"] as const) {
+        const firstNativeThreadId =
+          delayedNativeThreadId === "native-round-1" ? "native-round-2" : "native-round-1";
+        const state = yield* Ref.make(emptyState);
+        const blockDelayed = yield* Ref.make(true);
+        const threadId = ThreadId.make(
+          `thread-provider-session-manager-fresh-rounds-order-${delayedNativeThreadId}`,
+        );
+        yield* Effect.gen(function* () {
+          const { manager, projectionStore, providerSessionId, hibernatedDetachCount } =
+            yield* openFreshSessionRoundsFixture(state, threadId);
+
+          yield* TestClock.adjust("1 second");
+          assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, [firstNativeThreadId]);
+          assert.equal((yield* projectionStore.getThreadShell(threadId))?.hibernatedAt, null);
+          assert.equal(yield* hibernatedDetachCount(), 0);
+          assert.isTrue(yield* manager.isLive(providerSessionId));
+
+          yield* Ref.set(blockDelayed, false);
+          yield* TestClock.adjust("1 second");
+          assert.deepEqual((yield* Ref.get(state)).unloadedNativeThreadIds, [
+            firstNativeThreadId,
+            delayedNativeThreadId,
+          ]);
+          assert.isNotNull((yield* projectionStore.getThreadShell(threadId))?.hibernatedAt);
+          assert.equal(yield* hibernatedDetachCount(), 1);
+          assert.isTrue(yield* manager.isLive(providerSessionId));
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              state,
+              idleTimeoutMs: 1000,
+              hasPendingBackgroundWork: Effect.succeed(true),
+              hasPendingBackgroundWorkForProviderThread: (providerThread) =>
+                providerThread.nativeThreadRef?.nativeId === delayedNativeThreadId
+                  ? Ref.get(blockDelayed)
+                  : Effect.succeed(false),
+            }),
+          ),
+        );
+      }
+    }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 does not mark a thread hibernated when an idle native thread unload fails",
+  () =>
+    Effect.gen(function* () {
+      const scenarios = [
+        {
+          name: "old-fails-before-new-succeeds",
+          delayedNativeThreadId: "native-round-2",
+          failingNativeThreadId: "native-round-1",
+          expectedAfterFirstTick: [] as ReadonlyArray<string>,
+          expectedAfterSecondTick: ["native-round-2"] as ReadonlyArray<string>,
+        },
+        {
+          name: "new-fails-before-old-succeeds",
+          delayedNativeThreadId: "native-round-1",
+          failingNativeThreadId: "native-round-2",
+          expectedAfterFirstTick: [] as ReadonlyArray<string>,
+          expectedAfterSecondTick: ["native-round-1"] as ReadonlyArray<string>,
+        },
+        {
+          name: "new-succeeds-before-old-fails",
+          delayedNativeThreadId: "native-round-1",
+          failingNativeThreadId: "native-round-1",
+          expectedAfterFirstTick: ["native-round-2"] as ReadonlyArray<string>,
+          expectedAfterSecondTick: ["native-round-2"] as ReadonlyArray<string>,
+        },
+      ] as const;
+
+      for (const scenario of scenarios) {
+        const state = yield* Ref.make(emptyState);
+        const blockDelayed = yield* Ref.make(true);
+        const threadId = ThreadId.make(
+          `thread-provider-session-manager-fresh-rounds-fail-${scenario.name}`,
+        );
+        yield* Effect.gen(function* () {
+          const { manager, projectionStore, providerSessionId, hibernatedDetachCount } =
+            yield* openFreshSessionRoundsFixture(state, threadId);
+
+          yield* TestClock.adjust("1 second");
+          assert.deepEqual(
+            (yield* Ref.get(state)).unloadedNativeThreadIds,
+            scenario.expectedAfterFirstTick,
+          );
+          assert.equal((yield* projectionStore.getThreadShell(threadId))?.hibernatedAt, null);
+          assert.equal(yield* hibernatedDetachCount(), 0);
+          assert.isTrue(yield* manager.isLive(providerSessionId));
+
+          yield* Ref.set(blockDelayed, false);
+          yield* TestClock.adjust("1 second");
+          assert.deepEqual(
+            (yield* Ref.get(state)).unloadedNativeThreadIds,
+            scenario.expectedAfterSecondTick,
+          );
+          assert.equal((yield* projectionStore.getThreadShell(threadId))?.hibernatedAt, null);
+          assert.equal(yield* hibernatedDetachCount(), 0);
+          assert.isTrue(yield* manager.isLive(providerSessionId));
+        }).pipe(
+          Effect.provide(
+            layerTest({
+              state,
+              idleTimeoutMs: 1000,
+              hasPendingBackgroundWork: Effect.succeed(true),
+              hasPendingBackgroundWorkForProviderThread: (providerThread) =>
+                providerThread.nativeThreadRef?.nativeId === scenario.delayedNativeThreadId
+                  ? Ref.get(blockDelayed)
+                  : Effect.succeed(false),
+              beforeUnloadForThread: (providerThread) =>
+                providerThread.nativeThreadRef?.nativeId === scenario.failingNativeThreadId
+                  ? unimplemented("unload refused")
+                  : Effect.void,
+            }),
+          ),
+        );
+      }
+    }),
+);
 it.effect(
   "ProviderSessionManagerV2 unloads the handoff thread and keeps its child with background work loaded",
   () =>
@@ -6533,4 +6769,144 @@ it.effect("hibernation updates existing timers when disabled and re-enabled", ()
       ),
     );
   }),
+);
+
+it.effect("hibernation persists on thread projection and shell and clears on wakeup", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const { manager, threadId, resume } = yield* openHibernateFixture();
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+
+      assert.equal((yield* store.getThreadShell(threadId))?.hibernatedAt, null);
+
+      const first = yield* manager.hibernateThread({ threadId });
+      assert.equal(first.outcome, "hibernated");
+
+      const hibernatedProjection = yield* store.getThreadProjection(threadId);
+      const hibernatedShell = yield* store.getThreadShell(threadId);
+      const snapshot = yield* store.getShellSnapshot();
+      assert.isNotNull(hibernatedProjection.thread.hibernatedAt);
+      assert.isNotNull(hibernatedShell?.hibernatedAt);
+      assert.deepEqual(
+        snapshot.threads.find((thread) => thread.id === threadId)?.hibernatedAt,
+        hibernatedShell?.hibernatedAt,
+      );
+
+      // Next turn wakes the thread by opening/attaching a replacement session and clears hibernatedAt.
+      yield* resume;
+      assert.equal((yield* store.getThreadProjection(threadId)).thread.hibernatedAt, null);
+      assert.equal((yield* store.getThreadShell(threadId))?.hibernatedAt, null);
+    }).pipe(Effect.provide(layerTest({ state, capabilities: ExclusiveCapabilities })));
+  }),
+);
+
+it.effect("idle timeout marks hibernated while normal close and runtime error do not", () =>
+  Effect.gen(function* () {
+    const idleState = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const { threadId } = yield* openHibernateFixture();
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      yield* TestClock.adjust("2 seconds");
+      assert.isNotNull((yield* store.getThreadShell(threadId))?.hibernatedAt);
+    }).pipe(
+      Effect.provide(
+        layerTest({ state: idleState, capabilities: ExclusiveCapabilities, idleTimeoutMs: 1000 }),
+      ),
+    );
+
+    const closedState = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const { manager, threadId, providerSessionId } = yield* openHibernateFixture();
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      yield* manager.close(providerSessionId);
+      assert.equal((yield* store.getThreadShell(threadId))?.hibernatedAt, null);
+    }).pipe(Effect.provide(layerTest({ state: closedState, capabilities: ExclusiveCapabilities })));
+
+    const errorState = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const { manager, threadId, providerSessionId } = yield* openHibernateFixture();
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      yield* manager.release({
+        providerSessionId,
+        reason: "runtime_error",
+        detail: "provider crashed",
+      });
+      assert.equal((yield* store.getThreadShell(threadId))?.hibernatedAt, null);
+    }).pipe(Effect.provide(layerTest({ state: errorState, capabilities: ExclusiveCapabilities })));
+  }),
+);
+
+it.effect(
+  "shared session manual and idle hibernation mark only the unloaded thread and clear on resume",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const { manager, parent, resumeChild } = yield* makeNativeChildFixture();
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const childThreadId = ThreadId.make("native-child");
+        yield* resumeChild;
+
+        // Manual hibernate on shared session marks only the child thread.
+        const manual = yield* manager.hibernateThread({ threadId: childThreadId });
+        assert.equal(manual.outcome, "unloaded");
+        assert.isNotNull((yield* store.getThreadShell(childThreadId))?.hibernatedAt);
+        assert.equal((yield* store.getThreadShell(parent.threadId))?.hibernatedAt, null);
+
+        // Resuming the child thread clears its hibernated state.
+        yield* resumeChild;
+        assert.equal((yield* store.getThreadShell(childThreadId))?.hibernatedAt, null);
+        assert.equal((yield* store.getThreadShell(parent.threadId))?.hibernatedAt, null);
+
+        // Automatic idle unload on shared session marks the idle thread while keeping the session live.
+        yield* TestClock.adjust("2 seconds");
+        assert.isNotNull((yield* store.getThreadShell(childThreadId))?.hibernatedAt);
+      }).pipe(Effect.scoped, Effect.provide(layerTest({ state, idleTimeoutMs: 1000 })));
+    }),
+);
+
+it.effect(
+  "reopening an exclusive session for Linked environments changes does not mark the thread hibernated",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const settings = yield* ServerSettings.ServerSettingsService.pipe(
+        Effect.provide(ServerSettings.layerTest()),
+      );
+      yield* Effect.gen(function* () {
+        const { manager, threadId, providerSessionId } = yield* openHibernateFixture();
+        const eventStore = yield* EventStore.EventStoreV2;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+
+        yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
+        yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+
+        const storedEvents = yield* Stream.runCollect(eventStore.read({ threadId }));
+        const stoppedEvents = storedEvents.flatMap(({ event }) =>
+          event.type === "provider-session.updated" && event.payload.status === "stopped"
+            ? [event]
+            : [],
+        );
+        assert.isAtLeast(stoppedEvents.length, 1);
+        for (const event of stoppedEvents) {
+          assert.equal(event.payload.hibernatedAt, null);
+        }
+        assert.equal((yield* store.getThreadShell(threadId))?.hibernatedAt, null);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1000,
+            capabilities: ExclusiveCapabilities,
+            serverSettingsLayer: Layer.succeed(ServerSettings.ServerSettingsService, settings),
+          }),
+        ),
+      );
+    }),
 );

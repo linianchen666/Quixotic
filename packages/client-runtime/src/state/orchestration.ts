@@ -181,6 +181,12 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
         tag: ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion,
         idleTtlMs: 0,
       }),
+      // Per-thread automatic recovery state and scheduled retry deadline while the thread is open.
+      sessionWatchdog: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+        label: "environment-data:orchestration-v2:session-watchdog",
+        tag: ORCHESTRATION_V2_WS_METHODS.subscribeSessionWatchdog,
+        idleTtlMs: 0,
+      }),
     },
     turnDiff: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:turn-diff",
@@ -211,6 +217,14 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     hibernateThread: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:orchestration:hibernate-thread",
       tag: ORCHESTRATION_V2_WS_METHODS.hibernateThread,
+    }),
+    setSessionWatchdog: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:set-session-watchdog",
+      tag: ORCHESTRATION_V2_WS_METHODS.setSessionWatchdog,
+    }),
+    continueFailedThread: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:orchestration:continue-failed-thread",
+      tag: ORCHESTRATION_V2_WS_METHODS.continueFailedThread,
     }),
     turnItem: (target: {
       readonly environmentId: EnvironmentId;

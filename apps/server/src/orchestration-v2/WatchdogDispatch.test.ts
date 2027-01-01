@@ -7,6 +7,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -184,5 +185,135 @@ it.effect(
       assert.isTrue((yield* send(key)).replayed);
       assert.isTrue(yield* Effect.isFailure(send("stale")));
       assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 2);
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "manual continueNow dispatches an ordinary provider failure under the command lock while auto refuses it",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("watchdog-manual-dispatch");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        threadId,
+        commandId: CommandId.make("manual-create"),
+        projectId: ProjectId.make("watchdog-project"),
+        title: "Manual Recovery",
+        modelSelection: { instanceId, model: "test-model" },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        threadId,
+        commandId: CommandId.make("manual-start"),
+        messageId: MessageId.make("manual-first"),
+        text: "Work",
+        attachments: [],
+        dispatchMode: { type: "defer_start" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const source = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      const checkpoints: string[] = [];
+      const watchdog = yield* SessionWatchdog.make((thread) =>
+        Effect.sync(() => {
+          checkpoints.push(thread.id);
+        }),
+      );
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("manual-failed"),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...source, status: "failed", startedAt: now, completedAt: now },
+          },
+          {
+            id: EventId.make("manual-error"),
+            type: "turn-item.updated",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("manual-error"),
+              type: "error",
+              threadId,
+              runId: source.id,
+              nodeId: source.rootNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2,
+              status: "failed",
+              title: "Provider crashed",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              failure: {
+                class: "provider_error",
+                message: "Provider crashed unexpectedly",
+                code: "INTERNAL",
+                retryable: false,
+              },
+            },
+          },
+        ],
+      });
+
+      // Auto mode refuses a non-network provider failure inside the orchestrator lock.
+      const autoCommandId = CommandId.make("forged-auto");
+      const autoResult = yield* Effect.isFailure(
+        orchestrator
+          .dispatch({
+            type: "message.dispatch",
+            commandId: autoCommandId,
+            messageId: MessageId.make("forged-auto"),
+            threadId,
+            text: "Continue",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "agent",
+            creationSource: "server",
+          })
+          .pipe(
+            Effect.provideService(WatchdogSource, {
+              commandId: autoCommandId,
+              runId: source.id,
+              worktreePath: null,
+              mode: "auto",
+            }),
+          ),
+      );
+      assert.isTrue(autoResult);
+
+      // Stale expectedRunId is rejected before checkpointing.
+      assert.deepEqual(yield* watchdog.continueNow(threadId, RunId.make("stale-run")), {
+        outcome: "not_eligible",
+        nextAttemptAt: null,
+      });
+      assert.isEmpty(checkpoints);
+
+      // Manual continue succeeds with auto-watchdog disabled and deduplicates repeat calls.
+      assert.deepEqual(yield* watchdog.continueNow(threadId, source.id), {
+        outcome: "continued",
+        nextAttemptAt: null,
+      });
+      assert.deepEqual(checkpoints, [threadId]);
+      assert.deepEqual(yield* watchdog.continueNow(threadId, source.id), {
+        outcome: "already_continued",
+        nextAttemptAt: null,
+      });
+      const runs = (yield* orchestrator.getThreadProjection(threadId)).runs;
+      assert.lengthOf(runs, 2);
+      assert.equal(runs[1]?.userMessageId, MessageId.make(`watchdog:${source.id}`));
     }).pipe(Effect.provide(layer)),
 );

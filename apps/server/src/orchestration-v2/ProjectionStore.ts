@@ -1047,6 +1047,35 @@ export function emptyProjection(
   };
 }
 
+function isWakingRunStatus(status: OrchestrationV2Run["status"]): boolean {
+  return (
+    status === "queued" ||
+    status === "preparing" ||
+    status === "starting" ||
+    status === "running" ||
+    status === "waiting"
+  );
+}
+
+function setThreadHibernatedAt(
+  thread: OrchestrationV2ThreadProjection["thread"],
+  hibernatedAt: DateTime.Utc | null,
+): OrchestrationV2ThreadProjection["thread"] {
+  if (hibernatedAt === null) {
+    return thread.hibernatedAt == null ? thread : { ...thread, hibernatedAt: null };
+  }
+  return { ...thread, hibernatedAt };
+}
+
+function preserveThreadHibernatedAt(
+  existing: OrchestrationV2ThreadProjection["thread"],
+  incoming: OrchestrationV2ThreadProjection["thread"],
+): OrchestrationV2ThreadProjection["thread"] {
+  return incoming.hibernatedAt === undefined && existing.hibernatedAt != null
+    ? { ...incoming, hibernatedAt: existing.hibernatedAt }
+    : incoming;
+}
+
 export function applyToProjection(
   projection: OrchestrationV2ThreadProjection,
   event: OrchestrationV2DomainEvent,
@@ -1067,6 +1096,10 @@ export function applyToProjection(
         thread: applyThreadPullRequestLinkUpdate(projection.thread, event.payload),
       };
     case "thread.created":
+      return {
+        ...base,
+        thread: event.payload,
+      };
     case "thread.archived":
     case "thread.unarchived":
     case "thread.deleted":
@@ -1086,7 +1119,7 @@ export function applyToProjection(
     case "thread.guest-share-updated":
       return {
         ...base,
-        thread: event.payload,
+        thread: preserveThreadHibernatedAt(projection.thread, event.payload),
       };
     // Reordering and PR refreshes preserve the orchestrator's activity timestamp.
     case "thread.active-reordered":
@@ -1095,14 +1128,14 @@ export function applyToProjection(
     case "thread.issue-synced":
       return {
         ...base,
-        thread: event.payload,
+        thread: preserveThreadHibernatedAt(projection.thread, event.payload),
         updatedAt: event.payload.updatedAt,
       };
     case "thread.visited":
     case "thread.marked-unread":
       return {
         ...projection,
-        thread: event.payload,
+        thread: preserveThreadHibernatedAt(projection.thread, event.payload),
       };
     case "thread.visit-recorded":
       return {
@@ -1113,6 +1146,10 @@ export function applyToProjection(
     case "run.updated":
       return withLocalVisibleTurnItems({
         ...base,
+        thread:
+          isWakingRunStatus(event.payload.status) && base.thread.hibernatedAt != null
+            ? { ...base.thread, hibernatedAt: null }
+            : base.thread,
         runs: upsertById(
           base.runs,
           preserveRunRecordedFields(
@@ -1163,14 +1200,31 @@ export function applyToProjection(
         ),
       };
     case "provider-session.attached":
-    case "provider-session.updated":
+    case "provider-session.updated": {
+      const nextHibernatedAt =
+        event.type === "provider-session.updated" &&
+        event.payload.status === "stopped" &&
+        event.payload.hibernatedAt != null
+          ? event.payload.hibernatedAt
+          : event.type === "provider-session.attached" || event.payload.status !== "stopped"
+            ? null
+            : undefined;
       return {
         ...base,
+        thread:
+          nextHibernatedAt === undefined
+            ? base.thread
+            : setThreadHibernatedAt(base.thread, nextHibernatedAt),
         providerSessions: upsertById(base.providerSessions, event.payload),
       };
+    }
     case "provider-session.detached":
       return {
         ...base,
+        thread: setThreadHibernatedAt(
+          base.thread,
+          event.payload.hibernated === true ? event.payload.detachedAt : null,
+        ),
         providerSessions: base.providerSessions.filter(
           (session) => session.id !== event.payload.providerSessionId,
         ),
@@ -2044,6 +2098,7 @@ export function threadShellFromProjection(
     unsettledAt: projection.thread.unsettledAt ?? null,
     snoozedUntil: projection.thread.snoozedUntil ?? null,
     snoozedAt: projection.thread.snoozedAt ?? null,
+    hibernatedAt: projection.thread.hibernatedAt ?? null,
     pinnedAt: projection.thread.pinnedAt ?? null,
 
     autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
@@ -2349,6 +2404,7 @@ function shellFromState(input: {
     unsettledAt: input.state.thread.unsettledAt ?? null,
     snoozedUntil: input.state.thread.snoozedUntil ?? null,
     snoozedAt: input.state.thread.snoozedAt ?? null,
+    hibernatedAt: input.state.thread.hibernatedAt ?? null,
     pinnedAt: input.state.thread.pinnedAt ?? null,
 
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
@@ -2615,7 +2671,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 updated_at = excluded.updated_at,
                 archived_at = excluded.archived_at,
                 deleted_at = excluded.deleted_at,
-                payload_json = excluded.payload_json
+                payload_json = CASE
+                  WHEN json_type(excluded.payload_json, '$.hibernatedAt') IS NULL
+                    AND json_extract(orchestration_v2_projection_threads.payload_json, '$.hibernatedAt') IS NOT NULL
+                  THEN json_set(
+                    excluded.payload_json,
+                    '$.hibernatedAt',
+                    json_extract(orchestration_v2_projection_threads.payload_json, '$.hibernatedAt')
+                  )
+                  ELSE excluded.payload_json
+                END
             `;
               // EventSink applies committed events serially; retries retain the original membership.
               if (event.type === "thread.created" && event.payload.forkedFrom?.type === "run") {
@@ -2686,6 +2751,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   ),
                 )}
             `;
+              if (isWakingRunStatus(event.payload.status)) {
+                yield* sql`
+                UPDATE orchestration_v2_projection_threads
+                SET payload_json = json_set(payload_json, '$.hibernatedAt', NULL)
+                WHERE thread_id = ${event.threadId}
+                  AND json_extract(payload_json, '$.hibernatedAt') IS NOT NULL
+              `;
+              }
               break;
             }
             case "run.background-work-cancelled": {
@@ -2926,6 +2999,29 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 )
                 VALUES (${event.payload.id}, ${event.threadId})
               `;
+                yield* sql`
+                UPDATE orchestration_v2_projection_threads
+                SET payload_json = json_set(payload_json, '$.hibernatedAt', NULL)
+                WHERE thread_id = ${event.threadId}
+                  AND json_extract(payload_json, '$.hibernatedAt') IS NOT NULL
+              `;
+              } else if (event.payload.status === "stopped" && event.payload.hibernatedAt != null) {
+                yield* sql`
+                UPDATE orchestration_v2_projection_threads
+                SET payload_json = json_set(
+                  payload_json,
+                  '$.hibernatedAt',
+                  ${DateTime.formatIso(event.payload.hibernatedAt)}
+                )
+                WHERE thread_id = ${event.threadId}
+              `;
+              } else if (event.payload.status !== "stopped") {
+                yield* sql`
+                UPDATE orchestration_v2_projection_threads
+                SET payload_json = json_set(payload_json, '$.hibernatedAt', NULL)
+                WHERE thread_id = ${event.threadId}
+                  AND json_extract(payload_json, '$.hibernatedAt') IS NOT NULL
+              `;
               }
               break;
             }
@@ -2935,6 +3031,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               WHERE provider_session_id = ${event.payload.providerSessionId}
                 AND thread_id = ${event.threadId}
             `;
+              if (event.payload.hibernated === true) {
+                yield* sql`
+                UPDATE orchestration_v2_projection_threads
+                SET payload_json = json_set(
+                  payload_json,
+                  '$.hibernatedAt',
+                  ${DateTime.formatIso(event.payload.detachedAt)}
+                )
+                WHERE thread_id = ${event.threadId}
+              `;
+              } else {
+                yield* sql`
+                UPDATE orchestration_v2_projection_threads
+                SET payload_json = json_set(payload_json, '$.hibernatedAt', NULL)
+                WHERE thread_id = ${event.threadId}
+                  AND json_extract(payload_json, '$.hibernatedAt') IS NOT NULL
+              `;
+              }
               break;
             }
             case "provider-thread.updated": {

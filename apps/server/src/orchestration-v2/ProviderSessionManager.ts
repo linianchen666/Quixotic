@@ -858,14 +858,19 @@ export const layerWithOptions = (
         readonly entry: LiveSessionEntry;
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
+        readonly hibernated?: boolean;
       }) {
         const now = yield* DateTime.now;
+        const hibernated =
+          input.hibernated ??
+          (input.reason === "idle_timeout" || input.reason === "manual_hibernate");
         const payload: OrchestrationV2ProviderSession = {
           ...input.entry.runtime.providerSession,
           status: releaseStatusFor(input.reason),
           ...(input.entry.runtime.providerSession.extensionStatuses === undefined
             ? {}
             : { extensionStatuses: [] }),
+          hibernatedAt: hibernated ? now : null,
           updatedAt: now,
           lastError:
             input.reason === "runtime_error" ? (input.detail ?? "Provider runtime failed.") : null,
@@ -876,6 +881,44 @@ export const layerWithOptions = (
           type: "provider-session.updated",
           payload,
         });
+      });
+
+      const writeHibernatedDetachEvent = Effect.fn(
+        "ProviderSessionManager.writeHibernatedDetachEvent",
+      )(function* (input: {
+        readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
+        readonly threadId: ThreadId;
+        readonly detail: string;
+      }) {
+        yield* Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const event: OrchestrationV2DomainEvent = {
+            id: yield* idAllocator.allocate.event({
+              threadId: input.threadId,
+              providerSessionId: input.runtime.providerSessionId,
+            }),
+            type: "provider-session.detached",
+            threadId: input.threadId,
+            driver: input.runtime.driver,
+            providerInstanceId: input.runtime.instanceId,
+            occurredAt: now,
+            payload: {
+              providerSessionId: input.runtime.providerSessionId,
+              detachedAt: now,
+              reason: input.detail,
+              hibernated: true,
+            },
+          };
+          yield* eventSink.write({ events: [event] });
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("orchestration-v2.driver-session.hibernate-detach-persist-failed", {
+              providerSessionId: input.runtime.providerSessionId,
+              threadId: input.threadId,
+              cause,
+            }),
+          ),
+        );
       });
 
       // A detach removes its thread before releasing, but that thread's records still need releasing.
@@ -1374,6 +1417,7 @@ export const layerWithOptions = (
         readonly entry: LiveSessionEntry;
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
+        readonly hibernated?: boolean;
         readonly releasedProviderThreads: ReadonlyArray<ReleasedProviderThread>;
         readonly releasedAt: DateTime.Utc;
         readonly detachedThreadId?: ThreadId;
@@ -1549,6 +1593,7 @@ export const layerWithOptions = (
         readonly providerSessionId: ProviderSessionId;
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
+        readonly hibernated?: boolean;
         readonly detachedThreadId?: ThreadId;
         readonly cancelIdleFiber?: boolean;
         readonly onlyIfIdleGeneration?: number;
@@ -1606,6 +1651,7 @@ export const layerWithOptions = (
                     entry,
                     reason: input.reason,
                     ...(input.detail === undefined ? {} : { detail: input.detail }),
+                    ...(input.hibernated === undefined ? {} : { hibernated: input.hibernated }),
                     releasedProviderThreads,
                     releasedAt,
                     ...detachedThread,
@@ -1946,6 +1992,7 @@ export const layerWithOptions = (
         readonly threadId: ThreadId;
         readonly runtime?: ProviderAdapter.ProviderAdapterV2SessionRuntime;
         readonly revokeMcpCredential?: boolean;
+        readonly onlyIfNoRemainingLoads?: boolean;
       }) {
         const key = sessionKey(input.providerSessionId);
         const detachResult = yield* Ref.modify(sessions, (current) => {
@@ -1962,6 +2009,28 @@ export const layerWithOptions = (
               }>(),
               current,
             ] as const;
+          }
+          if (input.onlyIfNoRemainingLoads === true) {
+            if (entry.loadedProviderThreadKeyByThread.has(input.threadId)) {
+              return [
+                Option.none<{
+                  readonly entry: LiveSessionEntry;
+                  readonly idleUnloadFibers: ReadonlyArray<Fiber.Fiber<void, never>>;
+                }>(),
+                current,
+              ] as const;
+            }
+            for (const pending of entry.idleThreadUnloads.values()) {
+              if (pending.threadId === input.threadId) {
+                return [
+                  Option.none<{
+                    readonly entry: LiveSessionEntry;
+                    readonly idleUnloadFibers: ReadonlyArray<Fiber.Fiber<void, never>>;
+                  }>(),
+                  current,
+                ] as const;
+              }
+            }
           }
           const attachedThreadIds = new Set(entry.attachedThreadIds);
           attachedThreadIds.delete(input.threadId);
@@ -2406,19 +2475,26 @@ export const layerWithOptions = (
               const archive = child === "ready";
               if (input.archiveOnly === true && !archive) return "skipped" as const;
               // null when skipped, otherwise whether this native thread is the app thread's loaded one.
+              const claimedGeneration = input.generation + 1;
               const unloadsLoadedThread = yield* Ref.modify(
                 sessions,
                 (current): readonly [boolean | null, Map<string, LiveSessionEntry>] => {
                   const latest = current.get(key);
+                  const latestPending = latest?.idleThreadUnloads.get(input.providerThreadId);
                   if (
                     latest?.runtime !== entry.runtime ||
-                    latest.idleThreadUnloads.get(input.providerThreadId)?.generation !==
-                      input.generation
+                    latestPending?.generation !== input.generation
                   ) {
                     return [null, current];
                   }
                   const idleThreadUnloads = new Map(latest.idleThreadUnloads);
-                  idleThreadUnloads.delete(input.providerThreadId);
+                  // Keep the entry until unload succeeds so a failed unload does not let another
+                  // load's unload detach and mark the thread hibernated.
+                  idleThreadUnloads.set(input.providerThreadId, {
+                    ...latestPending,
+                    generation: claimedGeneration,
+                    fiber: null,
+                  });
                   // A native thread a fresh session replaced is not what the app thread has loaded.
                   const isCurrent = isLoadKeyFor(
                     latest.loadedProviderThreadKeyByThread.get(input.threadId),
@@ -2456,12 +2532,45 @@ export const layerWithOptions = (
                     : Effect.fail(cause),
                 ),
                 Effect.tap(() =>
-                  Ref.update(sessions, (current) => {
-                    const latest = current.get(key);
-                    if (latest?.runtime !== entry.runtime || !unloadsLoadedThread) return current;
-                    const linkedEnvironmentsByThread = new Map(latest.linkedEnvironmentsByThread);
-                    linkedEnvironmentsByThread.delete(input.threadId);
-                    return new Map(current).set(key, { ...latest, linkedEnvironmentsByThread });
+                  Effect.gen(function* () {
+                    yield* Ref.update(sessions, (current) => {
+                      const latest = current.get(key);
+                      if (latest?.runtime !== entry.runtime) return current;
+                      const idleThreadUnloads = new Map(latest.idleThreadUnloads);
+                      if (
+                        idleThreadUnloads.get(input.providerThreadId)?.generation ===
+                        claimedGeneration
+                      ) {
+                        idleThreadUnloads.delete(input.providerThreadId);
+                      }
+                      const linkedEnvironmentsByThread = unloadsLoadedThread
+                        ? (() => {
+                            const next = new Map(latest.linkedEnvironmentsByThread);
+                            next.delete(input.threadId);
+                            return next;
+                          })()
+                        : latest.linkedEnvironmentsByThread;
+                      return new Map(current).set(key, {
+                        ...latest,
+                        idleThreadUnloads,
+                        linkedEnvironmentsByThread,
+                      });
+                    });
+                    if (input.archiveOnly !== true) {
+                      const detached = yield* detachThreadState({
+                        providerSessionId: input.providerSessionId,
+                        threadId: input.threadId,
+                        runtime: entry.runtime,
+                        onlyIfNoRemainingLoads: true,
+                      });
+                      if (Option.isSome(detached)) {
+                        yield* writeHibernatedDetachEvent({
+                          runtime: entry.runtime,
+                          threadId: input.threadId,
+                          detail: "Session hibernated after idle timeout.",
+                        });
+                      }
+                    }
                   }),
                 ),
                 Effect.catchCause((cause) =>
@@ -2619,6 +2728,7 @@ export const layerWithOptions = (
         yield* releaseEntry({
           providerSessionId,
           reason: "idle_timeout",
+          hibernated: false,
           detail: "Linked environments changed; reopening the provider session.",
           onlyIfIdleGeneration: generation,
           keepIf: hasUnfinishedRecords,
@@ -3934,7 +4044,15 @@ export const layerWithOptions = (
                   threadId: input.threadId,
                   runtime: latest.runtime,
                 });
-                return Option.isSome(detached) ? ("unloaded" as const) : ("skipped" as const);
+                if (Option.isSome(detached)) {
+                  yield* writeHibernatedDetachEvent({
+                    runtime: latest.runtime,
+                    threadId: input.threadId,
+                    detail: input.detail ?? "Session hibernated.",
+                  });
+                  return "unloaded" as const;
+                }
+                return "skipped" as const;
               }),
             );
           };

@@ -45,6 +45,13 @@ import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFind, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
 import { useUsageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
+import { useSessionWatchdogBannerItem } from "./chat/SessionWatchdogBanner";
+import { SessionWatchdogControl, useSessionWatchdogState } from "./chat/SessionWatchdogControl";
+import {
+  resolveSessionWatchdogBannerProps,
+  resolveSessionWatchdogStateInput,
+} from "./chat/sessionWatchdogWiring";
+import { useContinueFailedThread } from "../hooks/useContinueFailedThread";
 import { AccountSwitchConfirmDialog } from "./chat/ComposerAccountSwitcher";
 import { useComposerAccountSwitcher } from "./chat/useComposerAccountSwitcher";
 import {
@@ -2813,6 +2820,30 @@ export default function ChatView(props: ChatViewProps) {
     accountSwitcher.openFromUsageLimitBanner,
   );
   const closeAccountSwitcherDialogStable = useStableCallback(accountSwitcher.closeDialog);
+  const continueFailedThread = useContinueFailedThread();
+  const sessionWatchdog = useSessionWatchdogState(
+    resolveSessionWatchdogStateInput({
+      routeEnvironmentId: environmentId,
+      routeThreadId: threadId,
+      activeThread,
+      isServerThread,
+      activeThreadShell,
+      serverSupportsWatchdog: serverConfig?.environment.capabilities.sessionWatchdog === true,
+      automaticEnvironment,
+    }),
+  );
+  const sessionWatchdogBanner = useSessionWatchdogBannerItem(
+    resolveSessionWatchdogBannerProps({
+      activeThreadShell,
+      activeThreadRef,
+      serverRuntime,
+      pendingApprovalsCount: pendingApprovals.length,
+      pendingUserInputsCount: pendingUserInputs.length,
+      sessionWatchdog,
+      onContinueNow: continueFailedThread,
+    }),
+    messages,
+  );
   const limitRecoveryBanner = useUsageLimitRecoveryBannerItem(
     limitRecoveryRun !== null && activeThreadShell !== null
       ? {
@@ -2890,6 +2921,7 @@ export default function ChatView(props: ChatViewProps) {
           ]
         : [];
     const limitRecoveryItems = limitRecoveryBanner === null ? [] : [limitRecoveryBanner];
+    const sessionWatchdogItems = sessionWatchdogBanner === null ? [] : [sessionWatchdogBanner];
     const extensionStatusBanner = extensionStatusBannerItem(
       deriveProviderExtensionStatuses(serverProjection),
     );
@@ -2914,6 +2946,7 @@ export default function ChatView(props: ChatViewProps) {
         ...feedbackBannerItems,
         ...fallbackItems,
         ...limitRecoveryItems,
+        ...sessionWatchdogItems,
         ...extensionStatusItems,
         ...usageLimitsItems,
         ...projectCloneItems,
@@ -2926,6 +2959,7 @@ export default function ChatView(props: ChatViewProps) {
       ...feedbackBannerItems,
       ...fallbackItems,
       ...limitRecoveryItems,
+      ...sessionWatchdogItems,
       ...extensionStatusItems,
       ...usageLimitsItems,
       ...projectCloneItems,
@@ -3694,6 +3728,15 @@ export default function ChatView(props: ChatViewProps) {
                 ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
                 : {})}
               {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+              watchdogControl={
+                <SessionWatchdogControl
+                  supported={sessionWatchdog.supported}
+                  state={sessionWatchdog.state}
+                  saving={sessionWatchdog.saving}
+                  canConfigure={sessionWatchdog.canConfigure}
+                  onToggle={sessionWatchdog.toggle}
+                />
+              }
             />
           </header>
         )}

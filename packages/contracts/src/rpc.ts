@@ -289,6 +289,7 @@ import {
   OrchestrationV2StopWorkflowError,
   OrchestrationV2ForceStopThreadError,
   OrchestrationV2HibernateThreadError,
+  OrchestrationV2SessionWatchdogError,
   OrchestrationV2DispatchCommandError,
   OrchestrationV2GetShellSnapshotError,
   OrchestrationV2CommandOutputError,
@@ -2254,6 +2255,34 @@ const WsOrchestrationV2HibernateThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS
   error: Schema.Union([OrchestrationV2HibernateThreadError, EnvironmentAuthorizationError]),
 });
 
+const WsOrchestrationV2SubscribeSessionWatchdogRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.subscribeSessionWatchdog,
+  {
+    payload: OrchestrationV2RpcSchemas.subscribeSessionWatchdog.input,
+    success: OrchestrationV2RpcSchemas.subscribeSessionWatchdog.output,
+    error: Schema.Union([OrchestrationV2SessionWatchdogError, EnvironmentAuthorizationError]),
+    stream: true,
+  },
+);
+
+const WsOrchestrationV2SetSessionWatchdogRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.setSessionWatchdog,
+  {
+    payload: OrchestrationV2RpcSchemas.setSessionWatchdog.input,
+    success: OrchestrationV2RpcSchemas.setSessionWatchdog.output,
+    error: Schema.Union([OrchestrationV2SessionWatchdogError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsOrchestrationV2ContinueFailedThreadRpc = Rpc.make(
+  ORCHESTRATION_V2_WS_METHODS.continueFailedThread,
+  {
+    payload: OrchestrationV2RpcSchemas.continueFailedThread.input,
+    success: OrchestrationV2RpcSchemas.continueFailedThread.output,
+    error: Schema.Union([OrchestrationV2SessionWatchdogError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsOrchestrationV2GetWorkflowScriptRpc = Rpc.make(
   ORCHESTRATION_V2_WS_METHODS.getWorkflowScript,
   {
@@ -2763,6 +2792,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2StopWorkflowRpc,
   WsOrchestrationV2ForceStopThreadRpc,
   WsOrchestrationV2HibernateThreadRpc,
+  WsOrchestrationV2SubscribeSessionWatchdogRpc,
+  WsOrchestrationV2SetSessionWatchdogRpc,
+  WsOrchestrationV2ContinueFailedThreadRpc,
   WsOrchestrationV2GetTurnItemRpc,
   WsOrchestrationV2GetTurnDiffRpc,
   WsOrchestrationV2GetFullThreadDiffRpc,

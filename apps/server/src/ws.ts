@@ -7,6 +7,7 @@ import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as SessionLifecycleEvents from "./orchestration-v2/SessionLifecycleEvents.ts";
+import * as SessionWatchdog from "./orchestration-v2/SessionWatchdog.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -31,10 +32,12 @@ import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
 import {
   AcpRegistryOperationError,
   CommandId,
+  authScopeRequiredResponse,
   authScopeResponse,
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
   type AuthEnvironmentScope,
@@ -56,6 +59,7 @@ import {
   OrchestrationGetFullThreadDiffError,
   OrchestrationSearchThreadsError,
   OrchestrationV2SearchThreadError,
+  OrchestrationV2SessionWatchdogError,
   OrchestrationGetTurnDiffError,
   ORCHESTRATION_V2_WS_METHODS,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
@@ -1367,6 +1371,16 @@ export const layerWsRpc = (
     Effect.gen(function* () {
       const currentSessionId = currentSession.sessionId;
       const sessionLifecycleEvents = yield* SessionLifecycleEvents.SessionLifecycleEvents;
+      const sessionWatchdog = yield* SessionWatchdog.SessionWatchdog;
+      const toSessionWatchdogRpcError = (
+        threadId: ThreadId,
+        error: SessionWatchdog.WatchdogError,
+      ) =>
+        new OrchestrationV2SessionWatchdogError({
+          threadId,
+          reason: error.reason,
+          cause: error,
+        });
       const sql = yield* SqlClient.SqlClient;
       const threadManagement = yield* ThreadManagementService.ThreadManagementService;
       const intakeContext = yield* Effect.context<
@@ -1998,6 +2012,27 @@ export const layerWsRpc = (
           threadManagement.forceStopThread(input),
         [ORCHESTRATION_V2_WS_METHODS.hibernateThread]: (input) =>
           threadManagement.hibernateThread(input),
+        [ORCHESTRATION_V2_WS_METHODS.subscribeSessionWatchdog]: (input) =>
+          sessionWatchdog
+            .subscribe(input.threadId)
+            .pipe(Stream.mapError((error) => toSessionWatchdogRpcError(input.threadId, error))),
+        [ORCHESTRATION_V2_WS_METHODS.setSessionWatchdog]: (input) => {
+          if (EnvironmentAuth.isAutomaticEasyTierSession(currentSession)) {
+            return Effect.fail(
+              new EnvironmentAuthorizationError({
+                message: "Pair directly before configuring automatic recovery.",
+                ...authScopeRequiredResponse(AuthSettingsWriteScope),
+              }),
+            );
+          }
+          return sessionWatchdog
+            .set(input.threadId, input.enabled)
+            .pipe(Effect.mapError((error) => toSessionWatchdogRpcError(input.threadId, error)));
+        },
+        [ORCHESTRATION_V2_WS_METHODS.continueFailedThread]: (input) =>
+          sessionWatchdog
+            .continueNow(input.threadId, input.expectedRunId)
+            .pipe(Effect.mapError((error) => toSessionWatchdogRpcError(input.threadId, error))),
         [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: (input) =>
           readWorkflowScript({ scriptPath: input.scriptPath }),
         [ORCHESTRATION_V2_WS_METHODS.getNativeChildWork]: (input) =>
@@ -3755,6 +3790,7 @@ export const layer = Layer.unwrap(
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
+    const sessionWatchdog = yield* SessionWatchdog.SessionWatchdog;
     const sql = yield* SqlClient.SqlClient;
     return HttpRouter.add(
       "GET",
@@ -3837,6 +3873,7 @@ export const layer = Layer.unwrap(
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
               Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
               Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
+              Layer.provide(Layer.succeed(SessionWatchdog.SessionWatchdog, sessionWatchdog)),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(
                   Layer.provide(

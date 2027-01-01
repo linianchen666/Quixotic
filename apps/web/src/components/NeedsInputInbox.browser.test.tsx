@@ -1,6 +1,8 @@
 import { RegistryContext } from "@effect/atom-react";
 import {
   EnvironmentId,
+  ProjectId,
+  RunId,
   ThreadId,
   RuntimeRequestId,
   DEFAULT_CLIENT_SETTINGS,
@@ -20,7 +22,11 @@ const calls = vi.hoisted(() => ({
   approval: vi.fn(),
   answer: vi.fn(),
   settle: vi.fn(),
+  continueFailed: vi.fn(),
   subscribe: vi.fn(),
+}));
+vi.mock("../hooks/useContinueFailedThread", () => ({
+  useContinueFailedThread: () => calls.continueFailed,
 }));
 vi.mock("../hooks/useSettings", () => ({
   useClientSettings: (select: (settings: typeof DEFAULT_CLIENT_SETTINGS) => unknown) =>
@@ -72,6 +78,8 @@ vi.mock("../state/threads", () => ({
 const local = EnvironmentId.make("office");
 const remote = EnvironmentId.make("laptop");
 const threadId = ThreadId.make("same");
+const localFailedRunId = RunId.make("run-office-failed");
+const remoteFailedRunId = RunId.make("run-laptop-failed");
 const requestId = RuntimeRequestId.make("review");
 const when = DateTime.makeUnsafe("2026-01-01T13:00:00Z");
 const machines = Atom.make(
@@ -102,6 +110,7 @@ const shell = Atom.family((id: string) =>
           updatedAt: when,
           pendingRuntimeRequest: null,
           status: id === local ? "failed" : "running",
+          latestRunId: id === local ? localFailedRunId : null,
           lastError: "Connection reset by peer",
         } as OrchestrationV2ThreadShell,
       ],
@@ -142,6 +151,7 @@ const frame = (
   }) as OrchestrationLifecycleEvent;
 
 it("handles mobile approvals, scoped input and failure triage across two connected machines", async () => {
+  vi.clearAllMocks();
   const { innerWidth: width, innerHeight: height } = window;
   await using _viewport = { [Symbol.asyncDispose]: () => page.viewport(width, height) };
   await page.viewport(390, 844);
@@ -219,7 +229,13 @@ it("handles mobile approvals, scoped input and failure triage across two connect
       })),
     ),
   );
-  await expect.element(page.getByText("Shared · office", { exact: true })).toBeVisible();
+  await expect
+    .element(
+      page
+        .getByRole("button", { name: /Build release/ })
+        .getByText("Shared · office", { exact: true }),
+    )
+    .toBeVisible();
   await expect.element(page.getByText(/Waiting for a connection to Shared · laptop/)).toBeVisible();
   await act(() => {
     const { snapshot } = registry.get(shell(remote));
@@ -243,4 +259,196 @@ it("handles mobile approvals, scoped input and failure triage across two connect
   await expect.element(page.getByText("Connection reset by peer")).toBeVisible();
   await page.getByRole("button", { name: "Settle thread" }).click();
   expect(calls.settle).toHaveBeenCalledWith({ environmentId: local, threadId });
+});
+
+it("filters by machine, project and status and guards cross-environment continue on 390px viewports", async () => {
+  vi.clearAllMocks();
+  const { innerWidth: width, innerHeight: height } = window;
+  await using _viewport = { [Symbol.asyncDispose]: () => page.viewport(width, height) };
+  await page.viewport(390, 844);
+  using stack = new DisposableStack();
+  const registry = stack.adopt(AtomRegistry.make(), (value) => value.dispose());
+  stack.defer(registry.mount(permission));
+  calls.settle.mockResolvedValue(AsyncResult.success(undefined));
+
+  const sharedProject = ProjectId.make("shared-proj");
+  const docsProject = ProjectId.make("docs-proj");
+  const missingProject = ProjectId.make("deleted-proj");
+  const officeDocsThread = ThreadId.make("office-docs");
+  const officeOrphanThread = ThreadId.make("office-orphan");
+
+  registry.set(shell(local), {
+    status: "live",
+    snapshot: Option.some({
+      snapshotSequence: 10,
+      projects: [
+        { id: sharedProject, title: "Quixotic" } as never,
+        { id: docsProject, title: "Docs" } as never,
+      ],
+      threads: [
+        {
+          id: threadId,
+          projectId: sharedProject,
+          title: "Office build failed",
+          updatedAt: when,
+          pendingRuntimeRequest: null,
+          status: "failed",
+          latestRunId: localFailedRunId,
+          lastError: "Local build error",
+        } as OrchestrationV2ThreadShell,
+        {
+          id: officeDocsThread,
+          projectId: docsProject,
+          title: "Approve docs deploy",
+          updatedAt: when,
+          pendingRuntimeRequest: { id: requestId, kind: "command", createdAt: when },
+          status: "running",
+          latestRunId: null,
+          lastError: null,
+        } as OrchestrationV2ThreadShell,
+        {
+          id: officeOrphanThread,
+          projectId: missingProject,
+          title: "Orphaned task",
+          updatedAt: when,
+          pendingRuntimeRequest: null,
+          status: "failed",
+          latestRunId: null,
+          lastError: "Missing project context",
+        } as OrchestrationV2ThreadShell,
+      ],
+    }),
+  });
+
+  registry.set(shell(remote), {
+    status: "live",
+    snapshot: Option.some({
+      snapshotSequence: 10,
+      projects: [{ id: sharedProject, title: "Quixotic" } as never],
+      threads: [
+        {
+          id: threadId,
+          projectId: sharedProject,
+          title: "Laptop build failed",
+          updatedAt: when,
+          pendingRuntimeRequest: null,
+          status: "failed",
+          latestRunId: remoteFailedRunId,
+          lastError: "Remote socket closed",
+        } as OrchestrationV2ThreadShell,
+      ],
+    }),
+  });
+
+  await using screen = await render(
+    <RegistryContext value={registry}>
+      <style>{appCss}</style>
+      <InboxButton />
+      <NeedsInputInbox />
+    </RegistryContext>,
+  );
+
+  await screen.getByRole("button", { name: /Needs input/ }).click();
+  expect(page.getByRole("dialog").element().scrollWidth).toBeLessThanOrEqual(390);
+  await expect.element(page.getByRole("button", { name: /Office build failed/ })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /Laptop build failed/ })).toBeVisible();
+
+  const projectSelect = page.getByRole("combobox", { name: "Filter by project" });
+  await projectSelect.click();
+  await page.getByRole("option", { name: "Quixotic · laptop", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: /Laptop build failed/ })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: /Office build failed/ }))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: /Orphaned task/ })).not.toBeInTheDocument();
+
+  await projectSelect.click();
+  await page.getByRole("option", { name: "No project", exact: true }).click();
+  const orphanCard = page.getByRole("button", { name: /Orphaned task/ });
+  await expect.element(orphanCard).toBeVisible();
+  await orphanCard.click();
+  await expect.element(page.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
+  expect(calls.continueFailed).not.toHaveBeenCalled();
+  await expect
+    .element(page.getByRole("button", { name: /Laptop build failed/ }))
+    .not.toBeInTheDocument();
+
+  const machineSelect = page.getByRole("combobox", { name: "Filter by machine" });
+  await machineSelect.click();
+  await page.getByRole("option", { name: "office", exact: true }).click();
+  await projectSelect.click();
+  await page.getByRole("option", { name: "All projects", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: /Office build failed/ })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /Approve docs deploy/ })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: /Laptop build failed/ }))
+    .not.toBeInTheDocument();
+
+  await projectSelect.click();
+  await page.getByRole("option", { name: "Docs", exact: true }).click();
+  await page.getByRole("button", { name: /^Approval\b/ }).click();
+  await expect.element(page.getByRole("button", { name: /Approve docs deploy/ })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: /Office build failed/ }))
+    .not.toBeInTheDocument();
+
+  await machineSelect.click();
+  await page.getByRole("option", { name: "laptop", exact: true }).click();
+  await expect.element(projectSelect).toHaveTextContent("All projects");
+  await page.getByRole("button", { name: /^Failed\b/ }).click();
+  const laptopCard = page.getByRole("button", { name: /Laptop build failed/ });
+  await laptopCard.click();
+  await expect.element(page.getByText("Remote socket closed")).toBeVisible();
+
+  const continueButton = page.getByRole("button", { name: "Continue", exact: true });
+  const settleButton = page.getByRole("button", { name: "Settle thread", exact: true });
+  expect(continueButton.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+  expect(page.getByRole("dialog").element().scrollWidth).toBeLessThanOrEqual(390);
+
+  await act(() => registry.set(permission, false));
+  await continueButton.click();
+  expect(calls.continueFailed).not.toHaveBeenCalled();
+  await act(() => registry.set(permission, true));
+
+  let resolveFirst!: (value: boolean) => void;
+  calls.continueFailed.mockImplementationOnce(
+    () =>
+      new Promise<boolean>((resolve) => {
+        resolveFirst = resolve;
+      }),
+  );
+  await continueButton.click();
+  expect(calls.continueFailed).toHaveBeenCalledTimes(1);
+  expect(calls.continueFailed).toHaveBeenCalledWith(
+    { environmentId: remote, threadId },
+    remoteFailedRunId,
+  );
+  const continuingButton = page.getByRole("button", { name: "Continuing…", exact: true });
+  await expect.element(continuingButton).toBeDisabled();
+  await expect.element(settleButton).toBeDisabled();
+
+  await act(async () => {
+    resolveFirst(false);
+  });
+  await expect.element(continueButton).toBeEnabled();
+  calls.continueFailed.mockResolvedValueOnce(true);
+  await continueButton.click();
+  expect(calls.continueFailed).toHaveBeenCalledTimes(2);
+  expect(calls.continueFailed).toHaveBeenLastCalledWith(
+    { environmentId: remote, threadId },
+    remoteFailedRunId,
+  );
+  await expect.element(continueButton).toBeDisabled();
+
+  await act(() =>
+    registry.set(shell(remote), { ...registry.get(shell(remote)), status: "cached" }),
+  );
+  await expect.element(laptopCard).not.toBeInTheDocument();
+  await expect.element(machineSelect).toHaveTextContent("laptop (offline)");
+  await expect.element(page.getByText(/Waiting for a connection to laptop/)).toBeVisible();
+
+  await machineSelect.click();
+  await page.getByRole("option", { name: "office", exact: true }).click();
+  await expect.element(page.getByText(/Waiting for a connection/)).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: /Office build failed/ })).toBeVisible();
 });
